@@ -15,7 +15,7 @@ use minerva_server::proto::simulation_service_client::SimulationServiceClient;
 use minerva_server::proto::subscribe_group_updates_response::Event as GroupEvent;
 use minerva_server::proto::unit_service_client::UnitServiceClient;
 use minerva_server::proto::{
-    CommandResult, CommandTarget, GetSimulationInfoRequest, GetUnitRequest, Group,
+    CommandResult, CommandTarget, GetGroupRequest, GetSimulationInfoRequest, GetUnitRequest, Group,
     ListGroupsRequest, ListLocationsRequest, ListUnitsRequest, Location, MoveCommand,
     PatrolCommand, Position, SendCommandRequest, Side, SimulationInfo, SimulationStateUpdate,
     SubscribeGroupUpdatesRequest, SubscribeGroupUpdatesResponse, SubscribeSimulationUpdatesRequest,
@@ -26,6 +26,7 @@ use minerva_server::{
 };
 use tokio::sync::mpsc;
 use tokio_stream::StreamExt;
+use tonic::{Code, Status};
 
 fn expect<T, E: Debug>(result: Result<T, E>) -> T {
     match result {
@@ -40,6 +41,17 @@ fn expect_some<T>(value: Option<T>) -> T {
         None => panic!("expected Some, got None"),
     }
 }
+
+fn error_code<T: Debug>(result: Result<T, Status>) -> Code {
+    match result {
+        Ok(value) => panic!("expected an error status, got {value:?}"),
+        Err(status) => status.code(),
+    }
+}
+
+/// Not a variant of `Side`, so the server must reject it rather than treat it
+/// as "no filter" or match nothing.
+const UNKNOWN_SIDE: i32 = 99;
 
 fn upserted_id(response: SubscribeGroupUpdatesResponse) -> Option<String> {
     match response.event {
@@ -384,6 +396,99 @@ async fn list_locations_filters_by_owner_side() {
     )
     .into_inner();
     assert_eq!(all.locations.len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn get_unit_unknown_id_is_not_found() {
+    let (handle, _rx) = spawn_server(Duration::from_secs(5));
+    let origin = Position {
+        x: 0.0,
+        y: 0.0,
+        z: 0.0,
+    };
+    handle.state().upsert_unit(a_unit("u1", "g1", origin));
+
+    let mut units = expect(UnitServiceClient::connect(endpoint(handle.local_addr())).await);
+    let result = units
+        .get_unit(GetUnitRequest {
+            id: "no-such-unit".to_string(),
+        })
+        .await;
+
+    assert_eq!(error_code(result), Code::NotFound);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn get_group_unknown_id_is_not_found() {
+    let (handle, _rx) = spawn_server(Duration::from_secs(5));
+    handle.state().upsert_group(a_group("g1", Side::Blufor));
+
+    let mut groups = expect(GroupServiceClient::connect(endpoint(handle.local_addr())).await);
+    let result = groups
+        .get_group(GetGroupRequest {
+            id: "no-such-group".to_string(),
+        })
+        .await;
+
+    assert_eq!(error_code(result), Code::NotFound);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn list_groups_unknown_side_is_invalid_argument() {
+    let (handle, _rx) = spawn_server(Duration::from_secs(5));
+    handle.state().upsert_group(a_group("g1", Side::Blufor));
+
+    let mut groups = expect(GroupServiceClient::connect(endpoint(handle.local_addr())).await);
+    let result = groups
+        .list_groups(ListGroupsRequest {
+            side: Some(UNKNOWN_SIDE),
+        })
+        .await;
+
+    assert_eq!(error_code(result), Code::InvalidArgument);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn list_locations_unknown_side_is_invalid_argument() {
+    let (handle, _rx) = spawn_server(Duration::from_secs(5));
+    handle.state().set_locations(vec![Location {
+        id: "l1".to_string(),
+        owner: Side::Blufor as i32,
+        ..Default::default()
+    }]);
+
+    let mut locations = expect(LocationServiceClient::connect(endpoint(handle.local_addr())).await);
+    let result = locations
+        .list_locations(ListLocationsRequest {
+            side: Some(UNKNOWN_SIDE),
+        })
+        .await;
+
+    assert_eq!(error_code(result), Code::InvalidArgument);
+}
+
+/// A server-streaming RPC may reject the request either on the call itself
+/// or as the first item of the stream; the contract only fixes the code.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn subscribe_group_updates_unknown_side_is_invalid_argument() {
+    let (handle, _rx) = spawn_server(Duration::from_secs(5));
+    handle.state().upsert_group(a_group("g1", Side::Blufor));
+
+    let mut groups = expect(GroupServiceClient::connect(endpoint(handle.local_addr())).await);
+    let result = groups
+        .subscribe_group_updates(SubscribeGroupUpdatesRequest {
+            side: Some(UNKNOWN_SIDE),
+        })
+        .await;
+
+    let code = match result {
+        Err(status) => status.code(),
+        Ok(response) => {
+            let mut stream = response.into_inner();
+            error_code(expect_some(stream.next().await))
+        }
+    };
+    assert_eq!(code, Code::InvalidArgument);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
