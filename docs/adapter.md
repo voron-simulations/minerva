@@ -14,6 +14,9 @@ what's specific to the Arma 3 adapter (`arma3/`) -- a client should not assume a
   unset; a non-empty but unparsable value makes `start` fail rather than fall back to SQF's
   address. `start` returns the address actually bound, so `:0` reports the real port, and the
   addon logs `[minerva] gRPC listening on <addr>` once it has started (see Logging).
+- `MINERVA_DIAGNOSTICS=1` in the same environment turns on the AI diagnostics log (see below).
+  Unset, empty and `0` mean off. Any other value is logged as a failed `diagnostics` call and
+  leaves it off. It is read once per mission start.
 
 ## Push model
 
@@ -63,9 +66,9 @@ in one frame. A turn only calls the extension if something changed:
 
 The addon writes every line with `diag_log`, prefixed `[minerva]`: to the `.rpt` file where
 there is one, otherwise to the server console (journald for a Linux dedicated server under
-systemd; `journalctl -u <unit> | grep '\[minerva\]'`). It stays quiet while things work, apart
-from one stats line a minute and one line per command. Groups are logged by their Minerva id only, never by name, because a
-player can give a group their own name; `ListGroups` has the name that belongs to an id:
+systemd; `journalctl -u <unit> | grep '\[minerva\]'`, with `--user` for a user unit). It stays
+quiet while things work, apart from one stats line a minute and one line per command. Groups are
+logged by their Minerva id only, never by name, because a player can give a group their own name; `ListGroups` has the name that belongs to an id:
 
 | Line | When |
 | --- | --- |
@@ -79,6 +82,7 @@ player can give a group their own name; `ListGroups` has the name that belongs t
 | `[minerva] command: <kind> for <id>: failed, <reason>` | Every command the addon refused. Commands the server refuses itself (an unknown group or zone, an unsupported kind) never reach the addon and are not logged. |
 | `[minerva] support: <a> follows <b> (type: <support_type>)` | When a Support command is carried out. `<a>` and `<b>` are group ids. |
 | `[minerva] support: <a> stopped following <b>: a group is gone` | When a Support ends because either group has no living member. Not logged when another command ends it. |
+| `[minerva] diag: ...` | Only with `MINERVA_DIAGNOSTICS=1`, see AI diagnostics. |
 | `[minerva] call '<function>' failed: errcode <e> (<name>), retcode <r>, result: <text>, args: <args>` | Every failed extension call, the cause behind the failure count above. `<args>` is the call's arguments as SQF serialized them (`str`), cut off at 400 characters, with the group name in a `group:upsert` replaced by `<redacted>`. Not throttled: a call that always fails logs once per attempt, i.e. up to once per group per second for `group:upsert`. |
 
 `<e>` is the engine's error code: `101` (`SYNTAX_ERROR_WRONG_PARAMS_SIZE`), `102`
@@ -88,6 +92,58 @@ extension's return code (from `arma-rs`): `1` unknown command, `2N` wrong number
 (`N` were sent), `3N` argument number `N+1` couldn't be parsed, `9` the command returned an
 error, in which case `<text>` is its message (e.g. `minerva: not started`, `unknown side: LOGIC`).
 A failed call returns `nil` to SQF.
+
+### AI diagnostics
+
+An opt-in log for finding out why a group does not carry out an order, on a server where nobody can
+open a debug console. It is off by default, and then registers and computes nothing; all that is
+left is one check per command. When it is on, it only reads the game's state, and nothing about it
+is visible over gRPC. To turn it on for a server under systemd, add a line next to the listen
+address and restart the server:
+
+```ini
+[Service]
+Environment=MINERVA_LISTEN_ADDR=0.0.0.0:50052
+Environment=MINERVA_DIAGNOSTICS=1
+```
+
+`[minerva] diag: on, every 10 s` confirms it. Remove the line and restart to turn it off. The lines
+hold ids and class names, never the name of a group, unit or player:
+
+| Line | When |
+| --- | --- |
+| `[minerva] diag: unit t=<s> why=<why> g=<group> u=<unit> ...` | One per living member of a group. `why=tick`: every 10 s, for each group with a waypoint left to complete or a running Support, but not for a stopped one. `why=before:<kind>` and `why=after:<kind>`: for a commanded group, just before the command changes its orders and 2 s later. A Support that is refused because the supported group is gone has both too. |
+| `[minerva] diag: kill t=<s> id=<id> type=<class> tracked=<n> leaders=<group>@<m>,...` | Whenever Arma reports something killed, with the distance in meters to the leader of each of the `<n>` groups that `why=tick` covers, `-` if there are none. At most 20 groups are listed. |
+| `[minerva] diag: cap t=<s> kind=<kind> omitted=<n>` | At the end of a 10 s interval in which `<n>` lines were left out. `<kind>` is `tick`, `command` or `kill`. |
+
+A unit line continues with these fields, separated by spaces. Spaces inside a value become `_`, and `-`
+is an empty value:
+
+| Field | Meaning |
+| --- | --- |
+| `t` | Mission time in seconds. It stands still while the game is paused. |
+| `lead` | `1` for the group's leader. |
+| `local` | `<1 or 0>/<owner>`: whether this server runs the unit's AI, and the network id of the machine that does. |
+| `wp` | `<currentWaypoint>/<count>`. Arma counts the implicit start waypoint 0, so `1/2` is a group on its only order, and equal numbers mean the route is done. |
+| `sup` | `1` while the group is supporting another one. |
+| `cmode`, `smode`, `form` | The group's `combatMode`, `speedMode` and `formation`. |
+| `beh`, `cmd`, `ready`, `stopped` | The unit's `behaviour`, `currentCommand`, `unitReady` and `stopped`. |
+| `dest` | `expectedDestination` as `<x>,<y>:<planning mode>`, or `remote`: Arma only knows it where the unit is local. |
+| `pos` | Where the unit is, as `<x>,<y>`. |
+| `v` | Speed forwards in m/s, of the vehicle if the unit is in one; negative in reverse. |
+| `dlead` | Meters to the leader. |
+| `veh`, `drv`, `cmdr` | The vehicle as `<id>:<class>`, `-` on foot; whether the unit is its driver; whether it is its `effectiveCommander`, whom the driver obeys. |
+| `canmove`, `fuel` | `canMove` and `fuel` of the vehicle. On foot, `canmove` is the unit's own and `fuel` is `-`. |
+| `life` | `lifeState`. |
+| `atgt`, `etgt` | Assigned target and the target being engaged (`getAttackTarget`): `0`, or `1@<meters>`. `atgt` is `remote` where the unit is not local. |
+
+A unit line is about 300 characters. A group of four vehicles with crews of three takes 12 lines
+per 10 s, about 1.3 MB an hour. The volume is capped at 60 `tick`, 60 `before`/`after` and 20
+`kill` lines per 10 s, at most about 15 MB an hour however large the mission. When
+the cap applies, the groups commanded last come first, so a mission with many patrols of its own
+does not hide the group being tested. A group that a `DefendZone` holds in place keeps its task and
+is logged until its next command; send it a `Stop` to end that. The meaning of combinations of values is in
+[`in-game-testing.md`](in-game-testing.md#open-investigations).
 
 ## Coordinates and time
 
@@ -112,11 +168,20 @@ A failed call returns `nil` to SQF.
 - `ammo_state` is always `1`: there's no generic "ammo fraction" command for a mixed
   group, so no ammo model exists yet.
 - `fuel_state` averages `fuel` over tracked vehicles (`1` if there are none) and
-  `health_state` averages `1 - damage` over every tracked unit; a
-  wrecked vehicle with an unhurt crew pulls the group's health down, not just its fuel.
+  `health_state` averages `1 - damage` over every tracked unit, i.e. over the units the group
+  currently reports; a damaged vehicle with an unhurt crew pulls the group's health down, not just
+  its fuel.
+- **Losses do not lower `health_state`.** Dead members are no longer reported, so they leave the
+  average: a squad with one unhurt survivor is at `1`. On foot the loss shows as a shorter `units`
+  list. Inside a vehicle it does not show at all: when infantry mounts a vehicle its own group
+  crews, the group drops to that one unit, whose health is the vehicle's damage alone. Wounded and
+  dead passengers and crew only become apparent when the survivors dismount.
 - `UnitState.loadout` is never populated.
 
 ## Commands
+
+**No command reliably gets an aircraft away from an enemy.** Neither `Stop` nor `Move` changes what
+Arma's AI does on contact; the points on `Stop` and `Move` below have what was seen in live tests.
 
 - `SimulationInfo.supported_commands` lists every command kind: `MOVE`,
   `SEARCH_AND_DESTROY`, `DEFEND_ZONE`, `PATROL`, `SUPPORT` and `STOP`.
@@ -135,8 +200,13 @@ A failed call returns `nil` to SQF.
   is carried out, or refused, within a frame or so.
 - `Move`/`SearchAndDestroy`/`Patrol` place normal `"MOVE"`/`"SAD"` waypoints. A present `z` in a
   `CommandTarget` is placed as an exact ASL altitude (`addWaypoint` with a radius of -1).
-- A target with no `z` is placed at the surface, unless the group is flying: its leader is aboard
-  an aircraft that the group itself crews and that is more than 5 m up. Then the waypoint gets the
+- A Move to a point in open water is accepted for a group that cannot swim or sail there. It ends
+  early, at the shore: in a live test the leader stopped about 130 m short of the target. The order
+  is then over, as if the group had arrived.
+- A target with no `z` is placed at the surface, exactly at the requested x and y (also with a
+  radius of -1). The surface is the ground, or sea level over water; roofs and decks do not count.
+  The exception is a flying group: its leader is aboard an aircraft that the group itself crews
+  and that is more than 5 m up. Then the waypoint gets the
   aircraft's current height above the ground or sea, applied at the target, and at least 100 m
   (Arma's default flying altitude). The same goes for a `DefendZone` by zone id and for each leg
   of a `Support`. Passengers and parachutists get the surface. The altitude an AI pilot actually
@@ -160,12 +230,18 @@ A failed call returns `nil` to SQF.
   it, so the group has a place to stay at and to return to. It is not reported: a stopped group
   has no `waypoints` and no task, though a player or a Zeus can see it on the map. A waypoint that
   a mission adds behind it is reported but does not start, since a `"HOLD"` never completes.
-- **`Stop` is not a guarantee.** A group that is not in contact is expected to halt within
-  seconds; a moving vehicle overshoots and may come back to the spot, a helicopter is expected to
-  hover, and a plane cannot stop and circles. `Stop` does not change the group's rules of
-  engagement, so AI that knows of an enemy may still fire, manoeuvre or go after it, attack
-  helicopters above all. A client must not take SUCCESS as "out of danger": to get a group away
-  from an enemy, send it a `Move`.
+- **`Stop` without an enemy in contact holds.** Ground groups halt and stay, though a moving vehicle
+  overshoots and may come back to the spot, and a helicopter hovers. A plane cannot stop and is
+  expected to circle; that has not been tested.
+- **`Stop` with an enemy in contact does not hold a helicopter.** It does not change the group's
+  rules of engagement, and Arma's AI puts the contact first. In live tests armed and unarmed
+  helicopters with an enemy 0.85 to 2.3 km away flew on, attacking or evading, and all three were
+  shot down within 15 to 35 s. The one ground group tested, infantry with an IFV, did hold: it
+  stayed 786 m from the enemy without firing, and moved 25 m when it was attacked.
+- **`Move` is no reliable way out either.** A helicopter given a plain `Move` abandoned it by itself
+  to attack enemies about 2 km away. No command makes an aircraft disengage, so keep it
+  away from enemies in the first place. A client must not take `COMMAND_RESULT_SUCCESS` for either
+  command as "out of danger".
 - **Groups the server does not run.** A group led by a player, or run by a headless client,
   gets its waypoints from the server as any other does, and its current waypoint is set on the
   machine that runs it. A headless client's AI follows them. A player only sees them; the

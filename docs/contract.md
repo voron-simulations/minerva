@@ -147,7 +147,8 @@ A command replaces the orders the group had. Some have rules of their own:
   told to support itself returns `INVALID_ARGUMENT`. `support_type` is required,
   but what a server does with it is up to that server.
 - `StopCommand` halts the group where it is and drops all its outstanding
-  orders, including a running Support.
+  orders, including a running Support. It asks the group to halt: an engine's AI
+  may still move or fight when it is in contact with an enemy.
 
 `SimulationInfo.supported_commands` lists the `CommandKind`s the server will
 dispatch to the engine, so a client offers only commands that can succeed. It

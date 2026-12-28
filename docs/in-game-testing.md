@@ -107,17 +107,16 @@ mission with an AI group will do).
    It halts within seconds instead of finishing the walk, and within about a second
    `GetGroup` shows no `waypoints` and no `hasTask`, while `waypoints` in the debug console has a
    `HOLD` at index 1. Then send a Move again: the group obeys it, and the `HOLD` is gone. Repeat
-   with the tank, with a helicopter in flight (it hovers, and stays there for several minutes),
+   with the tank, with a helicopter in flight and no enemy near (it hovers, and stays there for
+   several minutes),
    and with a group that is following another (it does not set off again when H moves). Send Stop
    to a landed helicopter (it must not take off) and to infantry riding in another group's vehicle
    (note whether they get out).
-9. **Stop near an enemy.** Put an attack helicopter on a looped patrol with an enemy group 1 to 2
-   km away that it knows about, and send Stop. Note `combatMode` of its group before and after:
-   it must be the same. Log its distance to where Stop was sent every 5 s for 3 minutes. Before
-   the `HOLD` was added it flew about 1 km straight at the enemy. It may fire and turn; note how
-   far it goes and whether it comes back. Then send a Move away from the enemy: it must obey. If
-   it still leaves for good, the `HOLD` is not enough, and `docs/adapter.md` is to say so. Repeat
-   with an infantry group in contact.
+9. **Stop near an enemy.** Send Stop to an infantry group with an enemy in contact several hundred
+   meters away: it stays, moving a little at most when attacked. `combatMode` of the group is the
+   same before and after. Do not expect this of a helicopter: one with an enemy in contact flies on
+   whether it gets a Stop or a Move, a known limit that [`adapter.md`](adapter.md#commands)
+   describes.
 10. **Looped patrol.** `send '{"patrol": {"group_id": "'$G'", "loop": true, "waypoints": [{"x": 1000, "y": 1000}, {"x": 1100, "y": 1000}]}}'`.
     `GetGroup` shows exactly two `WAYPOINT_TYPE_MOVE` waypoints, none unspecified, on every
     leg and not only the first, `hasTask` stays true, and the group keeps going around.
@@ -159,25 +158,79 @@ mission with an AI group will do).
 18. **Ships.** Place a crewed boat and, where the map has water, an SDV: `GetGroup` shows
     `UNIT_CATEGORY_SHIP` for each. A tank and an amphibious APC in the water are still
     `UNIT_CATEGORY_VEHICLE`.
+19. **Exact targets.** Send Moves without `z` to `(3253, 2984)` and `(2150, 5680)` on Stratis, or
+    to points right next to a building, a rock and a tree elsewhere. `GetGroup` shows each waypoint
+    at exactly the requested `x` and `y`, with `z` at the terrain height. For a point in the sea,
+    `z` is about 0, not the depth of the sea bed. Repeat with a looped Patrol: the group keeps
+    going around all of its points.
+20. **Diagnostics.** Without `MINERVA_DIAGNOSTICS`, no `[minerva] diag:` line appears. With it set to
+    `1`, `diag: on` appears at mission start, a Move produces `why=before:move` and, 2 s later,
+    `why=after:move`, and then the group has `why=tick` lines every 10 s until it arrives. Every
+    field of a line has a value, and no line contains `any`, `<null>` or the `NameCheck` of step 17.
+    Kill a unit: one `diag: kill` line. With `MINERVA_DIAGNOSTICS=yes` there is a
+    `call 'diagnostics' failed` line and no diagnostics.
 
 ## Open investigations
 
-Seen in a live test on Stratis, cause unknown. Collect the data below before changing anything.
+### Followers that stop obeying
 
-- **Vehicles left behind.** In a group of four vehicles, three stopped for good during a series of
-  SearchAndDestroy, Support and Move commands, while the leader went on. All were at 100% health.
-  When it happens again, run in the debug console for each vehicle and its driver:
-  `canMove`, `fuel`, `isEngineOn`, `getPosATL`, `alive driver _v`, `currentCommand`, `unitReady`,
-  `expectedDestination`, `stopped`, `behaviour`, `isNull objectParent` of the driver, and
-  `formLeader`; and for the group `waypoints`, `currentWaypoint`, `formation`, `combatMode`,
-  `attackEnabled` and `leader`. Look at whether the vehicles are stuck on terrain or each other,
-  whether crews have got out or changed group (`units _group`, `assignedVehicle`), and which of
-  the commands in the journal they stopped after. Then try, one at a time, another Move and
-  `(units _group) doFollow (leader _group)`, and note which gets them going. Repeat with the same
-  waypoints placed in the editor, without Minerva, to tell an engine problem from ours.
-- **Waypoints off by up to 6.5 m.** A waypoint can land about 6.5 m from the point that was
-  requested. Compare the request with `waypointPosition` right after the command, on both axes and
-  in height, for a target with `z` (radius -1) and without (radius 0), on open ground and next to
-  buildings, rocks and trees, and for infantry, vehicles and aircraft. The wiki describes radius 0
-  with a position as imprecise placement, like that of `setVehiclePosition`, and -1 as exact, so
-  see first whether only targets without `z` are off.
+Seen live on Stratis: in a group of four vehicles the followers sat at speed 0 for many minutes at
+100% health, while the leader obeyed every order, creeping at about 2 m/s as if waiting for them.
+They ignored up to five orders. All woke up within 5 s of a kill about 2 km away, and one then
+drove to the target of an order given 16 minutes earlier. Infantry also stalled on a looped patrol.
+The suspect is the AI's combat or formation state, not terrain, but nothing has confirmed it.
+
+**Reproduce.** Turn on the [AI diagnostics](adapter.md#ai-diagnostics) and restart the server. Use
+the helpers above, with `ADDR` set to the server, and take for `$G` a group of at least three
+vehicles and for `$H` another group of the same side, some distance away. Start logging first:
+
+```sh
+journalctl --user -fu <unit> -o short-iso | grep --line-buffered '\[minerva\]' | tee diag.log
+```
+
+Then send, with targets on land 500 m to 1 km apart:
+
+```sh
+send '{"move": {"group_id": "'$G'", "position": {"x": X1, "y": Y1}}}'                 # wait 3 minutes
+send '{"search_and_destroy": {"group_id": "'$G'", "position": {"x": X2, "y": Y2}}}'   # wait 5 minutes
+send '{"move": {"group_id": "'$G'", "position": {"x": X3, "y": Y3}}}'                 # wait 5 minutes
+send '{"support": {"supporter_group_id": "'$G'", "supported_group_id": "'$H'", "support_type": "escort"}}'   # wait 5 minutes
+```
+
+Do not send the next order early because a vehicle stands still: that is the state to capture. If
+nothing stalls, run it again with an enemy group 1 to 2 km from the route. Once followers have been
+still for 5 minutes, cause a kill far away, or wait for one, and keep logging for another minute.
+
+**Extract.** For group `2:5`:
+
+```sh
+grep 'diag: unit .* g=2:5 ' diag.log | grep -E ' (cmdr=1|veh=-) '   # vehicle commanders, men on foot
+grep 'diag: unit .* u=2:17 ' diag.log                        # one unit over time
+grep -E 'command: .* for 2:5:|why=(before|after):.* g=2:5 ' diag.log
+grep 'diag: kill' diag.log                                   # then compare t= with the first v= above 0
+grep 'diag: cap' diag.log                                    # lines are missing if there are any
+```
+
+**Read.** Compare the followers (`lead=0`) with the leader, in the lines between two orders. In a
+vehicle, look at the `cmdr=1` line for the orders and at the `drv=1` line for the driving. These
+readings follow from what the commands are documented to return; they have not been checked against
+a stalled group yet:
+
+| Reading | Followers' values |
+| --- | --- |
+| Waiting for formation | `v=0`, `cmd=-`, `ready=1`, `stopped=0`, `dest` in mode `FORMATION_PLANNED` or `DoNotPlanFormation` and close to `pos`: the unit thinks that it is in its place. The leader has `v` around 2, `dest` in `LEADER_PLANNED` far away, and a growing `dlead` on the followers. |
+| Holding position in combat | `beh=COMBAT` (or `STEALTH`), often `cmd=ATTACK`, `FIRE`, `ATTACKFIRE`, `HIDE` or `WAIT`, and `atgt` or `etgt` starting with `1@`. `beh=COMBAT` with both at `0` for minutes is a state left over from a contact, which fits a kill ending it. |
+| Stuck planning a path | `v=0`, `dest` far from `pos` in a mode with `PLANNED` and the same in every line, `canmove=1`, `fuel` above 0, and `beh` not `COMBAT`. `cmd=MOVE` with `ready=0` says the same. |
+| Kept an old order | `dest` is at the target of an earlier command, and the `after:` line has the same `dest` as the `before:` line, although `wp` is `1/2` and the leader's `dest` changed. |
+| Told to stand still | `stopped=1` or `cmd=STOP`: something, such as a mission script, used `doStop` or `commandStop`. Minerva never does. |
+| Never got the order, not local | `local=0/<n>` and `dest=remote`: another machine runs the unit, so its log has to be looked at. If `wp` in the `after:` line is not at `1/<n>`, the group's waypoint was not switched either. A follower with a different `local` than its leader is suspicious in itself. |
+| Cannot move | `canmove=0`, `fuel=0.00` or `life=INCAPACITATED`. A vehicle with no `drv=1` line has no living driver from the group. |
+
+A kill is the trigger if, in more than one run, `v` of all followers leaves 0 in the first `tick`
+after a `kill` line, and `beh`, `cmd` or `dest` changes with it. The snapshots are 10 s apart, so
+they cannot show an exact delay.
+
+What the log does not show needs the debug console: `isEngineOn`, `assignedVehicle`, `formLeader`
+and `attackEnabled`. To see what gets a stalled group going, try another Move and
+`(units _group) doFollow (leader _group)`, one at a time. Repeat with the same waypoints placed in
+the editor, without Minerva, to tell an engine problem from ours.
