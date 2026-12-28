@@ -5,9 +5,12 @@ package minerva.v1;
 option csharp_namespace = "Minerva.Protocol";
 
 // A command's destination. x/y are always authoritative; a client that only
-// knows the map plane (e.g. a 2D map) omits z and the adapter places the
-// target at the surface. A present z is an exact altitude in meters ASL,
+// knows the map plane (e.g. a 2D map) omits z. The server then places the
+// target at the surface for a ground or naval group, and at a safe flight
+// altitude of its choice (normally the group's current one) for an airborne
+// group, never on the ground. A present z is an exact altitude in meters ASL,
 // for a target that isn't ground-level (e.g. an aircraft's CAP station).
+// A NaN or infinite coordinate is rejected with INVALID_ARGUMENT.
 message CommandTarget {
   double x = 1;
   double y = 2;
@@ -71,7 +74,12 @@ enum CommandKind {
 
 enum CommandResult {
   COMMAND_RESULT_UNSPECIFIED = 0;
+  // The engine accepted the order or, where an engine gives no acknowledgement,
+  // the adapter validated the group and handed the order over without error.
+  // Never a promise that the group complies or that the task has finished.
   COMMAND_RESULT_SUCCESS = 1;
+  // `reason` says why. The order was not carried out, unless the reason contains
+  // "outcome unknown" (e.g. on a timeout): then it may have been.
   COMMAND_RESULT_FAILURE = 2;
 }
 

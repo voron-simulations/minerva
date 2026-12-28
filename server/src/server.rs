@@ -24,7 +24,7 @@ use crate::state::StateCache;
 pub struct ServerConfig {
     pub addr: SocketAddr,
     /// How long [`Dispatcher::send`] waits for the engine to acknowledge a
-    /// command before reporting it as a failed "timeout".
+    /// command before reporting it as failed, with the outcome unknown.
     pub command_timeout: Duration,
 }
 

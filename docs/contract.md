@@ -13,9 +13,16 @@ behavior within these rules.
   gives the extents; the world spans `[0, x_meters] x [0, y_meters]`. A
   `Position.z` is altitude in meters above sea level (ASL).
 - `Velocity` components and `Weather.wind_speed` are meters per second.
-  `Orientation.direction` is a compass heading in degrees, clockwise from
-  north. `Weather.wind_direction` is radians counterclockwise from east, as
-  reported by the simulation.
+- Directions are relative to the map grid, not to true north: grid north is
+  the `+y` axis and grid east the `+x` axis. `Orientation.direction` is degrees
+  clockwise from grid north. `Velocity.x` points to grid east and `Velocity.y`
+  to grid north.
+- `Weather.wind_direction` is the direction the wind blows **towards**, in
+  radians counterclockwise from grid east; angles that differ by a full turn
+  are equal, and it means nothing when `wind_speed` is 0. The wind vector, in
+  the axes of `Velocity`, is `wind_speed * (cos, sin)` of it. For the usual
+  weather-report bearing the wind comes *from*, in degrees clockwise from grid
+  north, take `270 - degrees(wind_direction)` modulo 360.
 - `simulation_start_sim_time` and `SimulationStateUpdate.simulation_time` are
   in-simulation Unix timestamps in seconds. `simulation_start_real_time` is a
   wall-clock Unix timestamp in seconds. `time_acceleration` is the
@@ -36,11 +43,18 @@ field; a client should treat the engine as unknown rather than assume one.
 
 `MoveCommand`, `SearchAndDestroyCommand`, `PatrolCommand`, and
 `DefendZoneCommand` take a `CommandTarget` (x, y, optional z), not a
-`Position`. x/y are always authoritative. An absent `z` means the server
-places the target at the surface — the only thing a client without a terrain
-model (e.g. a flat 2D map) can know. A present `z` is an exact altitude in
-meters ASL, for a target that isn't ground-level (e.g. an aircraft's CAP
-station).
+`Position`. x/y are always authoritative. A client without a terrain model
+(e.g. a flat 2D map) omits `z`, and the server picks the height:
+
+- for a ground or naval group, the surface;
+- for an airborne group, a safe flight altitude the server chooses, normally
+  the group's current one. Never the ground.
+
+A present `z` is an exact altitude in meters ASL, for a target that isn't
+ground-level (e.g. an aircraft's CAP station).
+
+A coordinate that is NaN or infinite, in any target of any command, returns
+`INVALID_ARGUMENT`.
 
 ## Readiness and loadout
 
@@ -100,7 +114,7 @@ A command replaces the orders the group had. Some have rules of their own:
 - `DefendZoneCommand` sends the group to an area to hold and guard it. The area
   is `position` when present; `zone_id` is then ignored, and may be empty or
   unknown. Without a `position` it is the center of the location `zone_id`
-  names, at the surface. An unknown zone, or one without a position, returns
+  names, as a target without `z`. An unknown zone, or one without a position, returns
   `COMMAND_RESULT_FAILURE`. A command with neither field set is malformed and
   returns `INVALID_ARGUMENT`.
 - `SupportCommand` makes the supporter move to the supported group and keep
@@ -124,10 +138,19 @@ reported, so a client that has not read it yet should not conclude that a
 command is unsupported. A listed kind can still fail for other reasons, such
 as an engine rejection.
 
-For a dispatched command, `COMMAND_RESULT_SUCCESS` means the engine
-acknowledged the command; it does not promise that the resulting task has
-finished. An engine rejection, timeout, or reset also returns
-`COMMAND_RESULT_FAILURE` with a reason.
+For a dispatched command, `COMMAND_RESULT_SUCCESS` means the engine accepted
+the order or, where an engine gives no acknowledgement, that the adapter
+validated the group and handed the order over without error. It never promises
+that the group complies or that the resulting task has finished.
+
+An engine rejection, timeout, or reset returns `COMMAND_RESULT_FAILURE` with a
+reason. An adapter must not start an order after its failure was reported. If
+it cannot tell whether the order was or will still be carried out, the reason
+contains `outcome unknown`, and a client should look at the group's state
+before it sends the order again. A failure without those words means the order
+was not carried out. The server cannot see what became of an order the engine
+did not acknowledge, so a timeout and a reset always report
+`timeout: outcome unknown` and `cancelled: outcome unknown`.
 
 ## Streams and reset
 

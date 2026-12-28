@@ -122,8 +122,10 @@ pub fn unit_from_parts(
 }
 
 /// `wind` reports a `[x, y, z]` vector in m/s (x: west-east, y: south-north,
-/// z: always 0 -- wind is horizontal-only). The protocol wants speed and
-/// direction (radians, counterclockwise from east) separately.
+/// z: always 0 -- wind is horizontal-only) of the air's own movement: positive
+/// x is wind blowing to the east (see `setWind`). The protocol wants speed and
+/// the direction the wind blows towards (radians, counterclockwise from east)
+/// separately, so this is a plain change to polar coordinates.
 pub fn wind_speed_direction(wind: [f32; 3]) -> (f32, f32) {
     let [x, y, _z] = wind;
     (x.hypot(y), y.atan2(x))
@@ -219,6 +221,10 @@ mod tests {
         let (speed, direction) = wind_speed_direction([0.0, 1.0, 0.0]);
         assert!((speed - 1.0).abs() < 1e-6);
         assert!((direction - std::f32::consts::FRAC_PI_2).abs() < 1e-6); // due north -> pi/2
+
+        // Blowing to the south-west gives that direction, not where it comes from.
+        let (_, direction) = wind_speed_direction([-1.0, -1.0, 0.0]);
+        assert!((direction + 3.0 * std::f32::consts::FRAC_PI_4).abs() < 1e-6);
     }
 
     #[test]

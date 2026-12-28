@@ -1,6 +1,5 @@
 use arma_rs::{Context, Value};
-use minerva_server::proto::CommandTarget;
-use minerva_server::{Command, CommandId, CommandKind, CommandSink};
+use minerva_server::{Command, CommandId, CommandKind, CommandSink, Target};
 
 /// Dispatches commands into Arma via an `ExtensionCallback`
 /// (<https://community.bistudio.com/wiki/Arma_3:_Mission_Event_Handlers#ExtensionCallback>),
@@ -101,14 +100,14 @@ impl CommandSink for ArmaCommandSink {
 /// a click on a 2D map) -- encoded as an empty array, vs. a one-element
 /// array when present, since callback payloads have no null. See
 /// `fnc_executeCommand.sqf` for how each side is placed.
-fn command_target_values(target: &CommandTarget) -> Vec<Value> {
-    let z = match target.z {
+fn command_target_values(target: &Target) -> Vec<Value> {
+    let z = match target.z() {
         Some(z) => vec![Value::Number(z)],
         None => Vec::new(),
     };
     vec![
-        Value::Number(target.x),
-        Value::Number(target.y),
+        Value::Number(target.x()),
+        Value::Number(target.y()),
         Value::Array(z),
     ]
 }

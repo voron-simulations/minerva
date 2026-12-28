@@ -22,7 +22,7 @@ use minerva_server::proto::{
     SubscribeSimulationUpdatesRequest, SupportCommand, Unit, UnitState,
 };
 use minerva_server::{
-    Command, CommandId, CommandKind, CommandSink, GroupId, ServerConfig, ServerHandle,
+    Command, CommandId, CommandKind, CommandSink, GroupId, ServerConfig, ServerHandle, Target,
 };
 use tokio::sync::mpsc;
 use tokio_stream::StreamExt;
@@ -489,7 +489,7 @@ async fn send_command_without_ack_times_out() {
 
     let response = expect(commands.send_command(request).await).into_inner();
     assert_eq!(response.result, CommandResult::Failure as i32);
-    assert_eq!(response.reason, "timeout");
+    assert_eq!(response.reason, "timeout: outcome unknown");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -539,6 +539,30 @@ async fn send_command_defend_without_an_area_is_an_invalid_argument() {
     }
 }
 
+/// The transport carries NaN fine, so the server is the first to object.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn send_command_with_non_finite_coordinates_is_an_invalid_argument() {
+    let (handle, mut rx) = spawn_server(Duration::from_secs(5));
+    handle.state().upsert_group(a_group("g1", Side::Blufor));
+
+    let mut commands = expect(CommandServiceClient::connect(endpoint(handle.local_addr())).await);
+    let request = SendCommandRequest {
+        command: Some(CommandOneof::Move(MoveCommand {
+            position: Some(CommandTarget {
+                x: f64::NAN,
+                y: 0.0,
+                z: None,
+            }),
+            group_id: "g1".to_string(),
+        })),
+    };
+    match commands.send_command(request).await {
+        Err(status) => assert_eq!(status.code(), tonic::Code::InvalidArgument),
+        Ok(response) => panic!("expected INVALID_ARGUMENT, got {response:?}"),
+    }
+    assert!(rx.try_recv().is_err());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn defend_support_and_stop_reach_the_sink_resolved() {
     let (handle, mut rx) = spawn_server(Duration::from_secs(5));
@@ -560,11 +584,7 @@ async fn defend_support_and_stop_reach_the_sink_resolved() {
             defend_request("g1", "z1"),
             Command::DefendZone {
                 group_id: GroupId::from("g1"),
-                position: CommandTarget {
-                    x: 10.0,
-                    y: 20.0,
-                    z: None,
-                },
+                position: expect_some(Target::new(10.0, 20.0, None)),
             },
         ),
         (

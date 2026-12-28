@@ -9,7 +9,8 @@ message Weather {
   float overcast = 1;
   // Wind speed in meters per second, as reported by the simulation.
   float wind_speed = 2;
-  // Wind direction in radians, measured counterclockwise from east, as
-  // reported by the simulation.
+  // The direction the wind blows towards (not the one it comes from), in
+  // radians counterclockwise from grid east (the +x axis). Meaningless when
+  // wind_speed is 0.
   float wind_direction = 3;
 }
