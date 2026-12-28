@@ -19,6 +19,13 @@ class CfgFunctions {
             PATHTO_FNC(targetPosition);
             PATHTO_FNC(followGroup);
             PATHTO_FNC(updateSupports);
+            PATHTO_FNC(diagStart);
+            PATHTO_FNC(diagSpend);
+            PATHTO_FNC(diagTick);
+            PATHTO_FNC(diagTracked);
+            PATHTO_FNC(diagCommand);
+            PATHTO_FNC(diagKill);
+            PATHTO_FNC(diagGroup);
         };
     };
 };

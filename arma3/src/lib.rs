@@ -32,6 +32,31 @@ fn resolve_listen_addr(sqf_arg: &str, env_override: Option<&str>) -> String {
     }
 }
 
+/// Turns on the addon's AI diagnostics log. From the environment for the same
+/// reason as [`LISTEN_ADDR_ENV`].
+const DIAGNOSTICS_ENV: &str = "MINERVA_DIAGNOSTICS";
+
+/// `var` (not `var_os`) so a set-but-non-UTF-8 value fails loudly rather than
+/// being taken for an unset one.
+fn env_value(name: &str) -> Result<Option<String>, String> {
+    match std::env::var(name) {
+        Ok(value) => Ok(Some(value)),
+        Err(VarError::NotPresent) => Ok(None),
+        Err(VarError::NotUnicode(_)) => Err(format!("{name} is not valid UTF-8")),
+    }
+}
+
+/// Whether diagnostics are on. Empty counts as unset, as for the listen
+/// address. Anything but `0` or `1` is an error: an operator who wrote `true`
+/// would otherwise wait for a log that never comes.
+fn parse_diagnostics(value: Option<&str>) -> Result<bool, String> {
+    match value {
+        None | Some("" | "0") => Ok(false),
+        Some("1") => Ok(true),
+        Some(other) => Err(format!("{DIAGNOSTICS_ENV} must be 0 or 1, not {other:?}")),
+    }
+}
+
 /// Cloning just clones the inner `Arc`s, so a clone obtained from a
 /// `Context` borrow can outlive that borrow (needed in [`cmd_start`], which
 /// must move its `Context` into the [`ArmaCommandSink`] it stores).
@@ -73,6 +98,7 @@ pub fn init() -> Extension {
         .command("start", cmd_start)
         .command("stop", cmd_stop)
         .command("reset", cmd_reset)
+        .command("diagnostics", cmd_diagnostics)
         .group(
             "sim",
             Group::new()
@@ -107,15 +133,7 @@ fn cmd_start(ctx: Context, sqf_addr: String) -> Result<String, String> {
         return Ok(handle.local_addr().to_string());
     }
 
-    // `var` (not `var_os`) so a set-but-non-UTF-8 value fails loudly rather
-    // than being silently ignored in favor of the SQF address.
-    let env_override = match std::env::var(LISTEN_ADDR_ENV) {
-        Ok(value) => Some(value),
-        Err(VarError::NotPresent) => None,
-        Err(VarError::NotUnicode(_)) => {
-            return Err(format!("{LISTEN_ADDR_ENV} is not valid UTF-8"));
-        }
-    };
+    let env_override = env_value(LISTEN_ADDR_ENV)?;
     let addr = resolve_listen_addr(&sqf_addr, env_override.as_deref());
     let socket_addr: SocketAddr = addr
         .parse()
@@ -147,6 +165,11 @@ fn cmd_reset(ctx: Context) -> Result<bool, String> {
         }
         None => Ok(false),
     }
+}
+
+/// Asked by the addon once at init; SQF cannot read the environment itself.
+fn cmd_diagnostics() -> Result<bool, String> {
+    parse_diagnostics(env_value(DIAGNOSTICS_ENV)?.as_deref())
 }
 
 fn cmd_sim_info(
@@ -337,7 +360,22 @@ fn cmd_command_ack(
 
 #[cfg(test)]
 mod tests {
-    use super::{resolve_listen_addr, validate_id};
+    use super::{parse_diagnostics, resolve_listen_addr, validate_id};
+
+    #[test]
+    fn diagnostics_are_off_unless_set_to_1() {
+        for off in [None, Some(""), Some("0")] {
+            assert_eq!(parse_diagnostics(off), Ok(false), "{off:?}");
+        }
+        assert_eq!(parse_diagnostics(Some("1")), Ok(true));
+    }
+
+    #[test]
+    fn unknown_diagnostics_values_are_refused() {
+        for bad in ["true", "on", " 1", "2"] {
+            assert!(parse_diagnostics(Some(bad)).is_err(), "{bad:?}");
+        }
+    }
 
     #[test]
     fn validate_id_accepts_a_netid() {

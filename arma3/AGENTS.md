@@ -8,9 +8,9 @@ directory; `cargo` commands run from the repo root, `hemtt` from here.
 
 - `src/lib.rs` — the `#[arma] fn init()` entry point and the command handlers arma-rs
   routes SQF `callExtension` calls to (`start`, `stop`, `reset`, `sim:info`, `sim:state`, `sim:locations`,
-  `group:upsert`/`remove`, `unit:remove`, `command:ack`). Global state is a
-  `Mutex<Option<ServerHandle>>` — commands other than `start` fail with "not started"
-  until it's set. There is no `unit:upsert`: a unit's state only ever arrives embedded in
+  `group:upsert`/`remove`, `unit:remove`, `command:ack`, `diagnostics`). Global state is a
+  `Mutex<Option<ServerHandle>>` — commands other than `start` and `diagnostics` fail with
+  "not started" until it's set. There is no `unit:upsert`: a unit's state only ever arrives embedded in
   its group's `group:upsert` (see below) -- `unit:remove` stays standalone, for the
   immediate removal `XEH_postInit.sqf`'s `EntityKilled`/`EntityDeleted` handlers send.
 - `src/convert.rs` — Arma value <-> protocol/domain type conversions (side strings, unit
@@ -38,6 +38,8 @@ directory; `cargo` commands run from the repo root, `hemtt` from here.
   which also ends a running Support, so orders cannot pile up. A Support is a series of MOVE
   legs that `fnc_updateSupports.sqf`, a per-frame handler, renews through
   `fnc_followGroup.sqf`.
+  The `fnc_diag*.sqf` files are the opt-in AI diagnostics log. `fnc_diagStart.sqf` registers all
+  of it, and only when the mode is on; the one other hook is in `fnc_executeCommand.sqf`.
 
 ## `group:upsert`'s shape
 
@@ -71,7 +73,8 @@ group too, since a kill can hand the vehicle to another group's surviving crew.
 the `MINERVA_LISTEN_ADDR` environment variable is set and non-empty, which overrides it. A
 dedicated server has no mission hook to set the SQF variable, so its systemd unit sets the
 env var instead. `resolve_listen_addr` in `src/lib.rs` holds the rule; see
-`../docs/adapter.md` for the user-facing description.
+`../docs/adapter.md` for the user-facing description. `MINERVA_DIAGNOSTICS` works the same way:
+SQF cannot read the environment, so it asks through the `diagnostics` command.
 
 ## The `minerva-server` dependency
 
@@ -84,8 +87,8 @@ changes are picked up with no version bump.
   `tests/extension.rs`, which drives the extension through `arma_rs`'s `testing::Extension`
   (i.e. exactly the string-marshalled calls SQF would make) and, for the gRPC-facing tests,
   a real tonic client against the server `start` actually binds. `tests/listen_addr_env.rs`
-  is a separate binary with a single test because it sets `MINERVA_LISTEN_ADDR`
-  process-wide.
+  and `tests/diagnostics_env.rs` are separate binaries with a single test each because they set
+  environment variables process-wide.
 - `cargo test -p minerva-arma3 --release` — the same tests against `arma-rs`'s strict string
   parsing, plus one that only exists in release (see Gotchas). CI runs debug only, so run this
   after changing a call's arguments.
