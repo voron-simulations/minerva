@@ -1,7 +1,7 @@
 # AGENTS.md
 
-DCS World adapter for `minerva-server`: two Lua scripts that DCS runs and a native Lua module
-they load. File paths are relative to this directory; `cargo` commands run from the repo root.
+DCS World adapter for `minerva-server`: two Lua scripts that DCS runs, a native Lua module they
+load, and in `package/` what is shipped along with them. File paths are relative to this directory; `cargo` commands run from the repo root.
 What the adapter reports and how it carries out commands: `../docs/dcs.md`.
 
 Nobody here has DCS. The adapter has only run against a mock written from public
@@ -26,6 +26,9 @@ otherwise add it to the list of unconfirmed facts in `../docs/dcs.md`.
   (`src/budget.rs`), so that a burst does not abort subscribers.
 - **One bad value must not affect anything else.** Lists that come from the engine or from
   clients are converted item by item, and a failure is reported for that item only.
+- **The installer must not weaken the sanitise block**, and its line must not be able to raise an
+  error: everything in it goes inside the `pcall`. Keep `install.ps1` ASCII and compatible with
+  Windows PowerShell 5.1, and let it check everything before it changes anything.
 - `unwrap`/`expect` are denied by clippy: a panic could take DCS down. Tests use the `expect`
   helpers in `tests/common/mod.rs`.
 
@@ -48,6 +51,23 @@ combination. Hence:
 - The library is called `minerva_dcs_adapter`, because `require("minerva_dcs")` fixes the name
   of the loadable one.
 
+## Windows
+
+On Windows `mlua` links the module to `lua51.dll` unless told otherwise, and DCS has `lua.dll`.
+Make the import library from `module/lua.def` and point `mlua` to it, in a Visual Studio command
+prompt:
+
+```bat
+lib /machine:x64 /def:dcs\module\lua.def /out:C:\lua-import\lua.lib
+set LUA_LIB=C:\lua-import
+set LUA_LIB_NAME=lua
+cargo build --release -p minerva-dcs-module
+```
+
+If the linker misses a `lua_*` function after an `mlua` update, add it to `lua.def`, provided
+that it is part of Lua 5.1. The `build-dcs.yml` workflow does all of this, checks the import
+table, and assembles and tests the package. Code under `cfg(windows)` is only compiled there.
+
 ## Testing
 
 ```sh
@@ -57,6 +77,7 @@ cargo clippy -p minerva-dcs-module --all-targets -- -D warnings
 cargo build -p minerva-dcs-module
 lua5.1 dcs/module/tests/load.lua target/debug   # loads the built module; needs Linux
 (cd dcs && luacheck lua tests/common module/tests)
+pwsh -c 'Invoke-Pester dcs/package/tests'     # needs Pester 5; also runs on Linux
 ```
 
 - `tests/adapter.rs` runs the shipped Lua files against `tests/common/dcs_mock.lua` and talks
@@ -69,3 +90,8 @@ lua5.1 dcs/module/tests/load.lua target/debug   # loads the built module; needs 
   not depend on the machine.
 - Tests listen on port 0 through a configuration file of their own. Unset
   `MINERVA_LISTEN_ADDR` before running them, since it overrides that.
+- `module/tests/loader.rs` loads an installed package into a real Lua library, as DCS would. It
+  is ignored by default. To run it, install the package into made-up folders (the
+  `build-dcs.yml` workflow shows how), set `MINERVA_TEST_LUA` to the Lua 5.1 shared library,
+  `MINERVA_TEST_DCS` and `MINERVA_TEST_SAVED_GAMES` to the folders, and pass `-- --ignored`. It
+  uses port 50051. On Linux, package `libminerva_dcs.so` under the name `minerva_dcs.dll`.

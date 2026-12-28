@@ -4,8 +4,9 @@
 specific to the DCS World adapter (`dcs/`).
 
 > **Built, not flown.** The adapter has never run inside DCS. All its tests run against a mock
-> written from public API documentation. There is no Windows build and no installer yet, so it
-> cannot be installed. The [live checklist](#live-checklist) lists what has to be tried first.
+> written from public API documentation. The package can be installed, but whether it works in
+> the game, or crashes it, is unknown. The [live checklist](#live-checklist) lists what has to be
+> tried first.
 
 ## How it works
 
@@ -16,14 +17,52 @@ that runs the gRPC server, and two scripts that load it:
   block that takes `require` and `lfs` away from missions. Every 100 ms it fetches waiting
   orders, applies them, and reads some of the groups. A DCS update overwrites
   `MissionScripting.lua`, and the line with it.
-- The **hook script** runs as long as DCS does. It keeps the module loaded between missions and
-  reports when a mission ends.
+- The **hook script** runs as long as DCS does. It reports when a mission ends, and writes to the
+  log if the mission script did not run in it.
+
+The module pins itself in the process when it is first loaded. Lua would otherwise unload it
+along with the last environment that uses it, while the server's threads still run its code.
 
 The server starts with the first mission and stays up until DCS exits. When a mission ends, or
 the next one starts, clients see a reset as described in the contract: groups are removed,
 `GetSimulationInfo` returns `UNAVAILABLE` until the next mission runs, and orders not yet
 carried out fail with `cancelled: outcome unknown`. All removals are sent at once, so in a large
 mission a slow subscriber may be aborted at that point and has to resubscribe.
+
+## Installation
+
+There is no release. Every CI run of the repository builds the package and offers it as the
+artifact `minerva-dcs-experimental` (downloading it takes a GitHub account). With DCS closed,
+extract the whole package and run in PowerShell from its folder:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\install.ps1
+```
+
+The installer looks for DCS in the registry and in the default folders, and for `DCS`,
+`DCS.openbeta` and `DCS.server` in `Saved Games`. If it finds none or several, it stops and asks
+for `-DcsPath` or `-SavedGamesPath`. If DCS is in a protected folder such as `Program Files`,
+PowerShell has to run as administrator, and under the account that plays, since the account
+decides which `Saved Games` is found.
+
+| Option | Effect |
+| --- | --- |
+| none | Installs, repairs or updates. An existing configuration is kept. |
+| `-Verify` | Changes nothing. Reports whether the line is in place and the files are those of the package; the exit code is 1 if not. |
+| `-Uninstall` | Removes the line and the files. A configuration that was edited stays. |
+| `-WhatIf` | Shows what installing or uninstalling would do. |
+
+**Run the installer again after every DCS update.** Without its line in `MissionScripting.lua`
+the mission script does not run. The hook script then writes to `dcs.log` at the end of each
+mission that `install.ps1` should be run again.
+
+The line goes above the block that takes `os`, `io` and `lfs` away from missions, and the block
+stays as it is. All of the line runs inside a `pcall`, so that a missing or broken script cannot
+keep that block from running. It asks DCS for the `Saved Games` folder rather than naming it, so
+it holds for every folder that is used with the installation, and does nothing for one without
+the adapter. The file is backed up as `MissionScripting.lua.before-minerva` before the line is
+added. If the installer does not recognise the block, or cannot write to a file, it stops
+without having changed anything.
 
 ## Configuration
 
@@ -150,8 +189,13 @@ itself.
 | Every spawn raises `S_EVENT_BIRTH`, with the unit as its initiator | A group that reuses a name can get a task too early |
 | `getWind` points to where the wind blows, in m/s, and `getVelocity` is in m/s | Wrong wind or velocity |
 | `land.getHeight` over water is 0 or the sea floor | Aircraft fly too low over water |
-| The game process holds a `lua.dll` that exports the Lua 5.1 API | The module does not load |
-| Nothing unloads the module while the server's threads run. The hook keeps it loaded; nothing else does | Without a working hook script DCS can crash when a mission ends |
+| The game process holds a `lua.dll` that exports the Lua 5.1 API, built with the stock `luaconf.h` | The module does not load, or crashes DCS |
+| `lua.dll` raises errors in a way that can pass through Rust code. It does with a stock Lua built with Microsoft's compiler | DCS crashes when the adapter reports an error to Lua |
+| The Visual C++ runtime the module needs is there, as DCS needs one as well | The module does not load |
+| `require` finds the module if the `Saved Games` path has characters outside ASCII. Lua takes paths in the ANSI code page, and it is not known in which encoding `lfs.writedir` returns them | Nothing starts for a user with such a name; move `Saved Games` to work around it |
+| DCS ends its process without unloading the module or waiting for its threads | DCS hangs or crashes on exit |
+| `DCS.isServer` is true in single player and on servers, and `MissionScripting.lua` runs before `onSimulationStop` of the same mission and after that of the last | The hint to run the installer again is missing or wrong |
+| `MissionScripting.lua` has the block that clears `os`, `io` and `lfs` in one of the forms known from public copies | The installer refuses to install |
 | `os.clock` counts real time, as it does with Microsoft's C library | The pace of reading does not adapt |
 | An error raised in a timer or event callback ends only that callback | None expected; the scripts catch their own |
 
@@ -160,23 +204,33 @@ documentation only says that some delay is needed.
 
 ## Open work
 
-- **Windows build.** By default `mlua` links to `lua51.dll` on Windows, while DCS is believed to
-  ship `lua.dll`. `LUA_LIB_NAME` sets the name at build time.
-- **Keeping the module loaded.** The module should pin itself in the process, so that unloading
-  it does not depend on the hook script.
-- **Installer.** The line in `MissionScripting.lua` has to be `pcall(dofile, path)`. A plain
-  `dofile` raises an error if the file is missing, which would skip the sanitise block.
 - **Takeoff.** Routes for aircraft on the ground.
+- **Release.** The nightly release does not contain the package. It should be added, as a file of
+  its own marked experimental, once the first steps of the live checklist have passed.
+
+## What CI shows
+
+CI builds the module on Windows, checks that it takes Lua from `lua.dll` and nowhere else, and
+runs the installer against made-up folders. It then installs the package and loads it into a
+stock Lua 5.1 built as `lua.dll`, with the mock in place of DCS. There the installed scripts
+start the server and carry out orders sent over gRPC while missions and the hook environment come
+and go, also when none of them is left to keep the module loaded.
+
+That covers loading, linking, sharing one server between Lua environments and pinning. It does
+not show that DCS's own `lua.dll` behaves like the stock one, that the scripts are loaded when
+and where the documentation suggests, or anything about the behavior of units.
 
 ## Live checklist
 
 Run these in order in a single-player mission with a ground group, a plane, a helicopter, a
 ship and a player-flown aircraft, then on a dedicated server.
 
-1. **Installation.** `dcs.log` shows `[minerva] gRPC listening on <address>` after the mission
-   has loaded and no other `[minerva]` line.
-2. **Load order.** If it does not, check whether the script stopped because `timer` was not
-   available yet when it was loaded.
+1. **Installation.** `install.ps1`, then `install.ps1 -Verify`, report success. DCS starts, and
+   `dcs.log` has no line with `MINERVA`, which would mean that the hook could not load the module.
+2. **Start.** `dcs.log` shows `[minerva] gRPC listening on <address>` after the mission has
+   loaded and no other `[minerva]` line. If it shows nothing, end the mission and look for a line
+   from the hook. If there is one although `-Verify` succeeds, check whether the script stopped
+   because `timer` was not available yet when it was loaded.
 3. **Sanitising.** `os`, `io` and `lfs` are still `nil` for a mission script.
 4. **Positions and headings.** Compare several units, at least one of them west or south of the
    map's origin, with the mission editor.
@@ -198,6 +252,11 @@ ship and a player-flown aircraft, then on a dedicated server.
 14. **Multiplayer client.** Join a server from a PC that has the adapter installed. Check
     whether `dcs.log` shows the mission script running and a port being opened there, which
     should not happen.
-15. **Without the hook.** Remove the hook script and end a mission. Note whether DCS crashes.
-16. **Load.** In the largest mission available, compare the frame rate with and without the
+15. **Without the hook.** Remove the hook script and end a mission. DCS does not crash, as the
+    module stays loaded without it.
+16. **Exit.** Quit DCS after a mission. Its process ends within the usual time and no crash is
+    logged.
+17. **Missing line.** Run `install.ps1 -Uninstall`, put only the hook script and the module back,
+    and play a mission. The hook logs that `install.ps1` should be run again.
+18. **Load.** In the largest mission available, compare the frame rate with and without the
     adapter, and measure how long a tick takes.
