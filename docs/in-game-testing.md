@@ -112,6 +112,16 @@ mission with an AI group will do).
 9. **Looped patrol.** `send '{"patrol": {"group_id": "'$G'", "loop": true, "waypoints": [{"x": 1000, "y": 1000}, {"x": 1100, "y": 1000}]}}'`.
    `GetGroup` shows exactly two `WAYPOINT_TYPE_MOVE` waypoints, none unspecified, and the group
    keeps going around.
-10. **Groups the server does not run.** Repeat 4, 6 and 8 for a group on a headless client,
+10. **Aircraft and targets without an altitude.** For a helicopter in flight, and again for a
+    plane, send a Move, a DefendZone and a Support without any `z`. `GetGroup` shows the
+    waypoint's `position.z` at about the terrain height there plus the aircraft's height above
+    ground when the order was sent (at least 100 m), and the aircraft neither descends towards
+    the target nor hits the ground, also with a target on a hill higher than the start. Send the
+    same Move to a landed helicopter, and to infantry riding in a flying one: the waypoint is on
+    the ground.
+11. **Wind.** `setWind [10, 0, true]` in the debug console, wait a few seconds: smoke drifts east,
+    and `rpc SimulationService/SubscribeSimulationUpdates '{}'` shows a `windDirection` of about
+    0 (left out when exactly 0).
+12. **Groups the server does not run.** Repeat 4, 6 and 8 for a group on a headless client,
     if there is one: it behaves the same. For a group you lead, the commands return SUCCESS and
     the waypoints appear on your map, but nothing moves you.

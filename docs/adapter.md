@@ -86,6 +86,12 @@ A failed call returns `nil` to SQF.
   minute. `simulation_start_real_time` is not: it's `SystemTime::now()` at `sim:info`
   time, wall-clock, full second precision.
 
+- `Orientation.direction` is `getDir` and `Velocity` is `velocity`, both already relative to the
+  map grid.
+- `Weather.wind_direction` is computed from Arma's `wind` vector, whose components are positive
+  for wind blowing *to* the east and north, so it is the direction the wind blows towards, as
+  the contract asks, between -π and π. `windDir` is not used.
+
 ## Readiness and loadout
 
 - `ammo_state` is always `1`: there's no generic "ammo fraction" command for a mixed
@@ -102,11 +108,22 @@ A failed call returns `nil` to SQF.
 - Every command replaces what the group was doing: its waypoints are deleted, whoever placed
   them (Minerva, the mission or a Zeus), and a running Support ends. A command that fails
   leaves the old orders in place.
-- `Move`/`SearchAndDestroy`/`Patrol` place normal `"MOVE"`/`"SAD"` waypoints. A
-  `CommandTarget` with no `z` is placed at the surface (`addWaypoint`'s ordinary AGL
-  interpretation, `0` meaning the ground at that x/y); a present `z` is honored as an
-  exact ASL altitude via `addWaypoint`'s `placementRadius = -1` (see
-  `fnc_executeCommand.sqf`).
+- `COMMAND_RESULT_SUCCESS` means the addon found the group and placed the order's waypoints.
+  Arma does not say whether a group accepts a waypoint, so there is no engine acknowledgement
+  behind it.
+- The addon does not check whether an order has timed out before it carries it out. Arma hands
+  orders over once per frame, so if the game stalls or is paused for longer than the 5 s
+  timeout, the order is carried out when it resumes, after the client got
+  `timeout: outcome unknown`. The late acknowledgement is ignored. Without such a stall an order
+  is carried out, or refused, within a frame or so.
+- `Move`/`SearchAndDestroy`/`Patrol` place normal `"MOVE"`/`"SAD"` waypoints. A present `z` in a
+  `CommandTarget` is placed as an exact ASL altitude (`addWaypoint` with a radius of -1).
+- A target with no `z` is placed at the surface, unless the group is flying: its leader is aboard
+  an aircraft that the group itself crews and that is more than 5 m up. Then the waypoint gets the
+  aircraft's current height above the ground or sea, applied at the target, and at least 100 m
+  (Arma's default flying altitude). The same goes for a `DefendZone` by zone id and for each leg
+  of a `Support`. Passengers and parachutists get the surface. The altitude an AI pilot actually
+  keeps between waypoints is set by Arma's `flyInHeight`, which no command changes.
 - `DefendZone` places one `"HOLD"` waypoint: the group moves there and stays until its next
   command, so `Group.has_task` stays true. The other candidates do not hold: a `"GUARD"`
   group leaves to meet enemies its side reports elsewhere, and `"SENTRY"` ends at the first
