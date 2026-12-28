@@ -17,6 +17,7 @@ use mlua::{Lua, Table};
 pub const MISSION: &str = include_str!("../../lua/minerva-mission.lua");
 pub const HOOK: &str = include_str!("../../lua/minerva-hook.lua");
 const MOCK: &str = include_str!("dcs_mock.lua");
+const HOOK_MOCK: &str = include_str!("dcs_hook_mock.lua");
 
 /// What MissionScripting.lua does after it loaded the adapter's script.
 const SANITISE: &str = "os, io, lfs, require, package = nil, nil, nil, nil, nil";
@@ -197,15 +198,7 @@ pub fn hook_environment(adapter: &Arc<Adapter>) -> Lua {
 
 pub fn bare_hook_environment() -> Lua {
     let lua = Lua::new();
-    let setup = r#"
-        logged = {}
-        log = { ERROR = "error", write = function(source, level, text)
-            logged[#logged + 1] = source .. " " .. level .. " " .. text
-        end }
-        lfs = { writedir = function() return "/nowhere/" end }
-        DCS = { setUserCallbacks = function(given) callbacks = given end }
-    "#;
-    expect(lua.load(setup).exec());
+    expect(lua.load(HOOK_MOCK).set_name("@dcs_hook_mock.lua").exec());
     lua
 }
 
@@ -215,6 +208,11 @@ pub fn run_hook(lua: &Lua) {
 
 pub fn simulation_stop(hook: &Lua) {
     expect(hook.load("callbacks.onSimulationStop()").exec());
+}
+
+/// What the hook script has written to dcs.log.
+pub fn hook_log(hook: &Lua) -> Vec<String> {
+    expect(hook.load("return logged").eval())
 }
 
 /// Sends a Stop from a thread that has no runtime, and expects it to succeed.

@@ -27,7 +27,7 @@ dcs/              minerva-dcs: Lua scripts + native Lua module
 - **`arma3/`** is the Arma 3 adapter: a Rust extension loaded by the game plus the SQF
   addon that calls it. Behavior specific to it is in [`adapter.md`](adapter.md).
 - **`dcs/`** is the DCS World adapter: a native Lua module loaded by the game plus the scripts
-  that call it. It has not run in the game yet; [`dcs.md`](dcs.md) covers its behavior and status.
+  that call it. It has never run in the game; [`dcs.md`](dcs.md) covers its behavior and status.
 
 Dependencies only point down this chain: adapters depend on `minerva-server` (by path, via
 the root `[workspace.dependencies]`), the server never depends on an adapter, and nothing

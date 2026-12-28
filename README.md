@@ -2,7 +2,7 @@
 
 A gRPC interface for reading the state of a military simulation and commanding its units
 and groups, with one adapter per engine. Arma 3 is supported. An adapter
-for DCS World is being built and has not run in the game yet.
+for DCS World can be installed but has never run in the game.
 
 | Directory | What it is |
 |---|---|

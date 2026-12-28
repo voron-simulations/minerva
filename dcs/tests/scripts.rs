@@ -57,11 +57,46 @@ fn a_mission_without_anything_on_the_map_does_not_start() {
 fn problems_in_the_hook_are_logged() {
     let hook = common::bare_hook_environment();
     common::run_hook(&hook);
-    let logged: String = expect(hook.load("return logged[1]").eval());
+    let logged = common::hook_log(&hook);
     assert!(
-        logged.starts_with("MINERVA error hook not installed"),
-        "{logged}"
+        logged[0].starts_with("MINERVA error hook not installed"),
+        "{logged:?}"
     );
+}
+
+#[test]
+fn the_hook_notices_that_the_mission_script_never_ran() {
+    let adapter = adapter();
+    let hook = hook_environment(&adapter);
+    let sim = Sim::new(&adapter, &any_port(), EMPTY_MAP);
+    common::simulation_stop(&hook);
+    assert!(common::hook_log(&hook).is_empty(), "it did run");
+    drop(sim);
+
+    // A DCS update has removed the line from MissionScripting.lua.
+    common::simulation_stop(&hook);
+    let logged = common::hook_log(&hook);
+    assert_eq!(logged.len(), 1, "{logged:?}");
+    assert!(logged[0].contains("install.ps1"), "{logged:?}");
+}
+
+#[test]
+fn a_script_that_ran_but_could_not_start_is_no_reason_to_reinstall() {
+    let adapter = adapter();
+    let hook = hook_environment(&adapter);
+    let folder = saved_games(Some("listen_address = 'nonsense'"));
+    Sim::new(&adapter, &folder, EMPTY_MAP).run_unchecked(2.0);
+    common::simulation_stop(&hook);
+    assert!(common::hook_log(&hook).is_empty());
+}
+
+#[test]
+fn a_multiplayer_client_is_not_told_to_reinstall() {
+    let hook = hook_environment(&adapter());
+    expect(hook.load("is_server = false").exec());
+    // Missions run on the server only, so there was nothing to run here.
+    common::simulation_stop(&hook);
+    assert!(common::hook_log(&hook).is_empty());
 }
 
 #[test]
@@ -130,6 +165,7 @@ fn most_lua_lines_run() {
     common::provide_module(&hook, &adapter);
     common::run_hook(&hook);
     common::simulation_stop(&hook);
+    common::simulation_stop(&hook); // this time without a mission before it
     let hook = coverage::report("minerva-hook.lua", HOOK, &hook_lines);
 
     // What is left are failures to start, tested above.

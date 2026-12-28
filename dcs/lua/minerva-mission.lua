@@ -37,6 +37,9 @@ local ok, failure = pcall(function()
     end
 
     local minerva = load_module()
+    -- Before anything else can fail: the hook takes silence for a script that is
+    -- not installed.
+    minerva.script_loaded()
     local config = load_config()
 
     -- A fault that persists would otherwise repeat ten times a second.

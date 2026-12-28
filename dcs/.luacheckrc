@@ -11,3 +11,6 @@ files["lua/minerva-hook.lua"].read_globals = { "DCS", "lfs", "log" }
 files["tests/common/dcs_mock.lua"].globals = {
     "mock", "atmosphere", "coalition", "env", "Group", "land", "lfs", "os", "timer", "world",
 }
+files["tests/common/dcs_hook_mock.lua"].globals = {
+    "callbacks", "DCS", "is_server", "lfs", "log", "logged",
+}
