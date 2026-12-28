@@ -24,7 +24,7 @@ env:
   # Pinned so a HEMTT release can't break CI unannounced; Renovate bumps it
   # (customManagers:githubActionsVersions in renovate.json).
   # renovate: datasource=github-releases depName=BrettMayson/HEMTT
-  HEMTT_VERSION: v1.24.0
+  HEMTT_VERSION: v1.25.0
 
 jobs:
   gen-check:
