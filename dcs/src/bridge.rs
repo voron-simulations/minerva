@@ -3,6 +3,7 @@
 //! catch and log.
 
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -30,6 +31,9 @@ pub struct Adapter {
     /// `running`.
     queue: Arc<OrderQueue>,
     running: Mutex<Option<Running>>,
+    /// Whether the mission script was loaded since the last mission ended. Not part
+    /// of `running`: a script whose mission cannot start has been loaded all the same.
+    script_loaded: AtomicBool,
 }
 
 /// What Lua needs to know about a mission that has started.
@@ -61,6 +65,7 @@ impl Adapter {
             command_timeout,
             queue: Arc::new(OrderQueue::new(command_timeout)),
             running: Mutex::new(None),
+            script_loaded: AtomicBool::new(false),
         }
     }
 
@@ -147,13 +152,15 @@ impl Adapter {
         self.queue.clear();
     }
 
-    fn hook(&self, event: &str) -> Result<(), String> {
+    /// Returns whether the mission script was loaded for the mission that ended. If
+    /// not, the hook tells the user, as nothing else would.
+    fn hook(&self, event: &str) -> Result<bool, String> {
         match event {
             "simulation_stop" => {
                 if let Some(running) = self.running.lock().as_mut() {
                     self.reset(running);
                 }
-                Ok(())
+                Ok(self.script_loaded.swap(false, Ordering::Relaxed))
             }
             other => Err(format!("unknown hook event {other:?}")),
         }
@@ -172,6 +179,15 @@ fn listen_address<'a>(configured: Option<&'a str>, from_env: Option<&'a str>) ->
 /// Builds the table `require("minerva_dcs")` returns.
 pub fn open(lua: &Lua, adapter: Arc<Adapter>) -> mlua::Result<Table> {
     let module = lua.create_table()?;
+
+    let a = adapter.clone();
+    module.set(
+        "script_loaded",
+        lua.create_function(move |_, ()| {
+            a.script_loaded.store(true, Ordering::Relaxed);
+            Ok(())
+        })?,
+    )?;
 
     let a = adapter.clone();
     module.set(

@@ -1,6 +1,5 @@
--- Runs in DCS's hook environment, which exists for as long as DCS runs. Keeping
--- the module loaded here is half of its purpose: without it, DCS would unload the
--- module with every mission. The other half is to tell it when a mission ends.
+-- Runs in DCS's hook environment, which exists for as long as DCS runs. Tells the
+-- module when a mission ends, and the user when the mission script did not run in it.
 
 local ok, failure = pcall(function()
     local folder = lfs.writedir() .. "Scripts/Minerva/"
@@ -12,7 +11,15 @@ local ok, failure = pcall(function()
 
     DCS.setUserCallbacks({
         onSimulationStop = function()
-            local success, problem = pcall(minerva.hook, "simulation_stop")
+            local success, problem = pcall(function()
+                local script_loaded = minerva.hook("simulation_stop")
+                -- Multiplayer clients do not run mission scripts.
+                if not script_loaded and DCS.isServer() then
+                    log.write("MINERVA", log.ERROR, "the mission script did not run in this mission. "
+                        .. "Unless a line with [minerva] above says why, MissionScripting.lua no longer "
+                        .. "loads it, e.g. after a DCS update: run install.ps1 again")
+                end
+            end)
             if not success then
                 log.write("MINERVA", log.ERROR, tostring(problem))
             end
