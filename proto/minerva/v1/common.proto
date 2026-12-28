@@ -13,8 +13,9 @@ enum Side {
   SIDE_CIVILIAN = 4;
 }
 
-// Position in meters, relative to the map origin. z is altitude above sea
-// level (ASL), not above ground level.
+// Position in meters, relative to the map origin: x increases to grid east, y
+// to grid north, and either may be negative. z is altitude above sea level
+// (ASL), not above ground level.
 message Position {
   double x = 1;
   double y = 2;

@@ -32,9 +32,9 @@ impl proto::simulation_service_server::SimulationService for SimulationServiceIm
             .state
             .simulation_info()
             .ok_or_else(|| Status::unavailable("simulation info not set"))?;
-        // Filled in here from the dispatcher, overwriting whatever an adapter
-        // put in the cached info, so the advertised set is exactly the one
-        // `Dispatcher::send` enforces.
+        // Filled in here from the dispatcher (an adapter has no way to supply
+        // it), so the advertised set is exactly the one `Dispatcher::send`
+        // enforces.
         info.supported_commands = self
             .dispatcher
             .supported()

@@ -79,8 +79,11 @@ A failed call returns `nil` to SQF.
 
 ## Coordinates and time
 
-- `SimulationInfo.world_size` reports Arma's `worldSize` for both `x_meters` and
-  `y_meters` -- the current adapter doesn't distinguish a non-square map.
+- The origin is the map's south-west corner. `SimulationInfo.world_bounds` runs from 0 to Arma's
+  `worldSize` on both axes, and `world_size` is `worldSize` for both `x_meters` and `y_meters` --
+  the current adapter doesn't distinguish a non-square map. `sim:info` fails, and is logged, if
+  the size is not positive.
+- `SimulationInfo.geo_reference` is never set: Arma maps are not laid out on a known projection.
 - `simulation_start_sim_time` and `SimulationStateUpdate.simulation_time` are derived
   from Arma's `date` array, which has no seconds component, so both are truncated to the
   minute. `simulation_start_real_time` is not: it's `SystemTime::now()` at `sim:info`
@@ -160,6 +163,7 @@ A failed call returns `nil` to SQF.
   SQF alone).
 - `SimulationInfo.engine` is always `arma3`. The extension sets it, so `sim:info`'s SQF
   arguments are unchanged and a mission cannot misreport it.
+- Boats and ships are reported as `UNIT_CATEGORY_VEHICLE`, not `UNIT_CATEGORY_SHIP`.
 - A crewed vehicle is reported as a single unit belonging to one deterministic owning
   group (the group of the first real crew seat -- driver, then commander/gunner/turrets),
   not one unit per crew member and not shared between the crew's group and any group

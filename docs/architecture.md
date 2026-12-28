@@ -39,7 +39,8 @@ depends on the extension's C ABI.
 2. Implement `CommandSink` to turn a dispatched `Command` into an engine action (and
    declare in `supported()` which command kinds it can execute; the server refuses the
    rest and advertises the list in `SimulationInfo.supported_commands`), push
-   simulation state into the `StateCache`, and report the engine's acknowledgement with
+   simulation state into the `StateCache` (including the world's bounds or size and, if it has
+   one, its map projection), and report the engine's acknowledgement with
    `Dispatcher::complete`. Start the server with `ServerHandle::spawn` when the engine
    hosts the plugin in a foreign process, or `serve` when a Tokio runtime already exists.
 3. Document what the adapter reports for fields the contract leaves open in its own file

@@ -28,5 +28,9 @@ tonic = { workspace = true, features = ["router"] }
 tracing-subscriber = { workspace = true, features = ["env-filter"] }
 
 [[bench]]
+name = "geo"
+harness = false
+
+[[bench]]
 name = "state"
 harness = false
