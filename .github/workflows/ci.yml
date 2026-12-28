@@ -258,6 +258,14 @@ jobs:
           SCCACHE_GHA_ENABLED: "true"
         run: cargo build -p minerva-dcs-module
 
+      - name: Install Lua 5.1
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy lua5.1
+
+      - name: Load the module into Lua
+        run: lua5.1 dcs/module/tests/load.lua target/debug
+
   luacheck:
     name: Luacheck
     runs-on: ubuntu-latest
@@ -277,7 +285,7 @@ jobs:
 
       - name: Check the DCS scripts
         working-directory: dcs
-        run: luacheck lua tests/common
+        run: luacheck lua tests/common module/tests
 
   hemtt-check:
     name: HEMTT check
