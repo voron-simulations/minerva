@@ -183,8 +183,9 @@ impl CommandResult {
         }
     }
 }
-/// Position in meters, relative to the map origin. z is altitude above sea
-/// level (ASL), not above ground level.
+/// Position in meters, relative to the map origin: x increases to grid east, y
+/// to grid north, and either may be negative. z is altitude above sea level
+/// (ASL), not above ground level.
 #[derive(Clone, Copy, PartialEq, ::prost::Message)]
 pub struct Position {
     #[prost(double, tag="1")]
@@ -333,6 +334,7 @@ pub enum UnitCategory {
     Vehicle = 2,
     Plane = 3,
     Helicopter = 4,
+    Ship = 5,
 }
 impl UnitCategory {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -346,6 +348,7 @@ impl UnitCategory {
             Self::Vehicle => "UNIT_CATEGORY_VEHICLE",
             Self::Plane => "UNIT_CATEGORY_PLANE",
             Self::Helicopter => "UNIT_CATEGORY_HELICOPTER",
+            Self::Ship => "UNIT_CATEGORY_SHIP",
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
@@ -356,6 +359,7 @@ impl UnitCategory {
             "UNIT_CATEGORY_VEHICLE" => Some(Self::Vehicle),
             "UNIT_CATEGORY_PLANE" => Some(Self::Plane),
             "UNIT_CATEGORY_HELICOPTER" => Some(Self::Helicopter),
+            "UNIT_CATEGORY_SHIP" => Some(Self::Ship),
             _ => None,
         }
     }
@@ -556,6 +560,8 @@ pub struct Weather {
     #[prost(float, tag="3")]
     pub wind_direction: f32,
 }
+/// Extents of the world along each axis (max - min). They do not say where the
+/// world lies, see WorldBounds.
 #[derive(Clone, Copy, PartialEq, ::prost::Message)]
 pub struct WorldSize {
     #[prost(double, tag="1")]
@@ -563,10 +569,56 @@ pub struct WorldSize {
     #[prost(double, tag="2")]
     pub y_meters: f64,
 }
+/// Horizontal extent of the world in the same planar meters as Position:
+/// x increases to grid east, y to grid north. min < max on both axes.
+/// The origin (0, 0) need not lie inside or at a corner.
+#[derive(Clone, Copy, PartialEq, ::prost::Message)]
+pub struct WorldBounds {
+    #[prost(double, tag="1")]
+    pub min_x_meters: f64,
+    #[prost(double, tag="2")]
+    pub min_y_meters: f64,
+    #[prost(double, tag="3")]
+    pub max_x_meters: f64,
+    #[prost(double, tag="4")]
+    pub max_y_meters: f64,
+}
+/// Transverse Mercator on the WGS 84 ellipsoid, latitude of origin 0.
+#[derive(Clone, Copy, PartialEq, ::prost::Message)]
+pub struct TransverseMercator {
+    #[prost(double, tag="1")]
+    pub central_meridian_degrees: f64,
+    #[prost(double, tag="2")]
+    pub scale_factor: f64,
+    #[prost(double, tag="3")]
+    pub false_easting_meters: f64,
+    #[prost(double, tag="4")]
+    pub false_northing_meters: f64,
+}
+/// How planar meters map to WGS 84 latitude/longitude.
+#[derive(Clone, Copy, PartialEq, ::prost::Message)]
+pub struct GeoReference {
+    /// Unset means a projection this client does not know: treat it as no
+    /// geo-reference.
+    #[prost(oneof="geo_reference::Projection", tags="1")]
+    pub projection: ::core::option::Option<geo_reference::Projection>,
+}
+/// Nested message and enum types in `GeoReference`.
+pub mod geo_reference {
+    /// Unset means a projection this client does not know: treat it as no
+    /// geo-reference.
+    #[derive(Clone, Copy, PartialEq, ::prost::Oneof)]
+    pub enum Projection {
+        #[prost(message, tag="1")]
+        TransverseMercator(super::TransverseMercator),
+    }
+}
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct SimulationInfo {
     #[prost(string, tag="1")]
     pub world_name: ::prost::alloc::string::String,
+    /// Extents only (max - min of `world_bounds`), kept for clients that predate
+    /// `world_bounds`.
     #[prost(message, optional, tag="2")]
     pub world_size: ::core::option::Option<WorldSize>,
     #[prost(message, repeated, tag="3")]
@@ -586,6 +638,13 @@ pub struct SimulationInfo {
     /// cannot be told apart.
     #[prost(enumeration="CommandKind", repeated, tag="5")]
     pub supported_commands: ::prost::alloc::vec::Vec<i32>,
+    /// Where the world lies. Absent only from a server that predates the field;
+    /// the world then spans \[0, world_size\] on each axis.
+    #[prost(message, optional, tag="6")]
+    pub world_bounds: ::core::option::Option<WorldBounds>,
+    /// Absent when the world has no known relation to real latitude/longitude.
+    #[prost(message, optional, tag="7")]
+    pub geo_reference: ::core::option::Option<GeoReference>,
     /// in-simulation time at scenario start (unix timestamp)
     #[prost(int64, tag="10")]
     pub simulation_start_sim_time: i64,

@@ -7,6 +7,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use minerva_server::geo::TransverseMercator;
 use minerva_server::proto::command_service_client::CommandServiceClient;
 use minerva_server::proto::group_service_client::GroupServiceClient;
 use minerva_server::proto::location_service_client::LocationServiceClient;
@@ -17,12 +18,13 @@ use minerva_server::proto::unit_service_client::UnitServiceClient;
 use minerva_server::proto::{
     CommandResult, CommandTarget, DefendZoneCommand, GetSimulationInfoRequest, GetUnitRequest,
     Group, ListGroupsRequest, ListLocationsRequest, ListUnitsRequest, Location, MoveCommand,
-    PatrolCommand, Position, SendCommandRequest, Side, SimulationInfo, SimulationStateUpdate,
-    StopCommand, SubscribeGroupUpdatesRequest, SubscribeGroupUpdatesResponse,
-    SubscribeSimulationUpdatesRequest, SupportCommand, Unit, UnitState,
+    PatrolCommand, Position, SendCommandRequest, Side, SimulationStateUpdate, StopCommand,
+    SubscribeGroupUpdatesRequest, SubscribeGroupUpdatesResponse, SubscribeSimulationUpdatesRequest,
+    SupportCommand, Unit, UnitState,
 };
 use minerva_server::{
-    Command, CommandId, CommandKind, CommandSink, GroupId, ServerConfig, ServerHandle, Target,
+    Command, CommandId, CommandKind, CommandSink, GroupId, ServerConfig, ServerHandle,
+    SimulationInfo, Target, WorldBounds, proto,
 };
 use tokio::sync::mpsc;
 use tokio_stream::StreamExt;
@@ -122,6 +124,19 @@ fn a_group(id: &str, side: Side) -> Group {
         units: Vec::new(),
         name: String::new(),
         player_controlled: false,
+    }
+}
+
+/// A world that has its origin inside, as Arma's never do.
+fn simulation_info() -> SimulationInfo {
+    SimulationInfo {
+        engine: "dcs".to_string(),
+        world_name: "Caucasus".to_string(),
+        world_bounds: expect(WorldBounds::from_corners([-100.0, -400.0], [200.0, 100.0])),
+        geo_reference: None,
+        factions: Vec::new(),
+        start_sim_time: 0,
+        start_real_time: 0,
     }
 }
 
@@ -420,9 +435,8 @@ async fn list_locations_filters_by_owner_side() {
 async fn get_simulation_info_and_subscribe_updates() {
     let (handle, _rx) = spawn_server(Duration::from_secs(5));
     handle.state().set_simulation_info(SimulationInfo {
-        world_name: "Altis".to_string(),
-        engine: "arma3".to_string(),
-        ..Default::default()
+        geo_reference: Some(expect(TransverseMercator::new(33.0, 0.9996, -1.0, -2.0))),
+        ..simulation_info()
     });
 
     let mut simulation =
@@ -435,8 +449,36 @@ async fn get_simulation_info_and_subscribe_updates() {
     )
     .into_inner();
     let info = expect_some(info.info);
-    assert_eq!(info.world_name, "Altis");
-    assert_eq!(info.engine, "arma3");
+    assert_eq!(info.world_name, "Caucasus");
+    assert_eq!(info.engine, "dcs");
+    // An older client reads only the size, a newer one the bounds.
+    assert_eq!(
+        info.world_size,
+        Some(proto::WorldSize {
+            x_meters: 300.0,
+            y_meters: 500.0,
+        })
+    );
+    assert_eq!(
+        info.world_bounds,
+        Some(proto::WorldBounds {
+            min_x_meters: -100.0,
+            min_y_meters: -400.0,
+            max_x_meters: 200.0,
+            max_y_meters: 100.0,
+        })
+    );
+    assert_eq!(
+        info.geo_reference.and_then(|geo| geo.projection),
+        Some(proto::geo_reference::Projection::TransverseMercator(
+            proto::TransverseMercator {
+                central_meridian_degrees: 33.0,
+                scale_factor: 0.9996,
+                false_easting_meters: -1.0,
+                false_northing_meters: -2.0,
+            }
+        ))
+    );
 
     handle.state().set_simulation_state(SimulationStateUpdate {
         simulation_time: 1,
@@ -675,9 +717,7 @@ async fn simulation_info_reports_the_supported_commands() {
         Duration::from_secs(5),
         &[CommandKind::Patrol, CommandKind::Move, CommandKind::Patrol],
     );
-    handle
-        .state()
-        .set_simulation_info(SimulationInfo::default());
+    handle.state().set_simulation_info(simulation_info());
 
     assert_eq!(
         supported_commands_of(&handle).await,
@@ -691,26 +731,7 @@ async fn simulation_info_reports_the_supported_commands() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn simulation_info_reports_no_commands_when_the_sink_supports_none() {
     let (handle, _rx) = spawn_server_supporting(Duration::from_secs(5), &[]);
-    handle
-        .state()
-        .set_simulation_info(SimulationInfo::default());
+    handle.state().set_simulation_info(simulation_info());
 
     assert!(supported_commands_of(&handle).await.is_empty());
-}
-
-/// The sink's claim is the only source: an adapter that also fills the field
-/// in its own `SimulationInfo` must not be able to advertise a command the
-/// dispatcher would refuse.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn simulation_info_ignores_a_supported_list_set_by_the_adapter() {
-    let (handle, _rx) = spawn_server_supporting(Duration::from_secs(5), &[CommandKind::Move]);
-    handle.state().set_simulation_info(SimulationInfo {
-        supported_commands: vec![minerva_server::proto::CommandKind::Support as i32],
-        ..Default::default()
-    });
-
-    assert_eq!(
-        supported_commands_of(&handle).await,
-        vec![minerva_server::proto::CommandKind::Move as i32]
-    );
 }

@@ -646,6 +646,17 @@ async fn sim_info_and_state_are_visible_via_grpc() {
         (world_size.x_meters, world_size.y_meters),
         (15360.0, 10240.0)
     );
+    let world_bounds = expect_some(info.world_bounds);
+    assert_eq!(
+        (
+            world_bounds.min_x_meters,
+            world_bounds.min_y_meters,
+            world_bounds.max_x_meters,
+            world_bounds.max_y_meters,
+        ),
+        (0.0, 0.0, 15360.0, 10240.0)
+    );
+    assert_eq!(info.geo_reference, None);
 
     let mut stream = expect(
         simulation
@@ -656,6 +667,27 @@ async fn sim_info_and_state_are_visible_via_grpc() {
     let snapshot = expect(expect_some(stream.next().await));
     let weather = expect_some(expect_some(snapshot.state).weather);
     assert!((weather.wind_speed - 5.0).abs() < 1e-3);
+}
+
+/// A size that makes no sense must reach the SQF log as an error, not turn into
+/// a world without an extent.
+#[test]
+fn sim_info_rejects_an_empty_world() {
+    let extension = init().testing();
+    let (_, code) = extension.call("start", Some(vec![quoted("127.0.0.1:0")]));
+    assert_eq!(code, 0);
+
+    let (result, code) = extension.call(
+        "sim:info",
+        Some(vec![
+            quoted("Altis"),
+            "[0,0]".to_string(),
+            "[]".to_string(),
+            "[2026,1,1,0,0]".to_string(),
+        ]),
+    );
+    assert_eq!(code, 9);
+    assert!(result.contains("invalid world bounds"), "{result}");
 }
 
 /// Blocks until the sink's next `minerva`/`command` callback and returns its

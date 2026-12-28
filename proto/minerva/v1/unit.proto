@@ -13,6 +13,7 @@ enum UnitCategory {
   UNIT_CATEGORY_VEHICLE = 2;
   UNIT_CATEGORY_PLANE = 3;
   UNIT_CATEGORY_HELICOPTER = 4;
+  UNIT_CATEGORY_SHIP = 5;
 }
 
 message HealthState {

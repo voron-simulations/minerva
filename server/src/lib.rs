@@ -11,12 +11,15 @@ pub mod proto {
 }
 
 mod commands;
+pub mod geo;
 mod ids;
 mod server;
 mod services;
 mod state;
+mod world;
 
 pub use commands::{Command, CommandKind, CommandOutcome, CommandSink, Dispatcher, Target};
 pub use ids::{CommandId, GroupId, UnitId};
 pub use server::{ServerConfig, ServerHandle, serve};
 pub use state::StateCache;
+pub use world::{InvalidWorld, SimulationInfo, WorldBounds};

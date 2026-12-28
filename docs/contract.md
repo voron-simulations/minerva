@@ -8,10 +8,9 @@ behavior within these rules.
 
 ## Coordinates and time
 
-- Positions are map coordinates in meters, origin at the map's south-west
-  corner: `x` increases east, `y` increases north. `SimulationInfo.world_size`
-  gives the extents; the world spans `[0, x_meters] x [0, y_meters]`. A
-  `Position.z` is altitude in meters above sea level (ASL).
+- Positions are planar map coordinates in meters: `x` increases to grid east,
+  `y` to grid north. Where the origin lies is up to the world, so either may be
+  negative. `Position.z` is altitude in meters above sea level (ASL).
 - `Velocity` components and `Weather.wind_speed` are meters per second.
 - Directions are relative to the map grid, not to true north: grid north is
   the `+y` axis and grid east the `+x` axis. `Orientation.direction` is degrees
@@ -28,6 +27,31 @@ behavior within these rules.
   wall-clock Unix timestamp in seconds. `time_acceleration` is the
   simulation-time rate relative to real time, as reported by the engine.
   Neither timestamp is guaranteed finer than whole-minute precision.
+
+## World bounds and geo-reference
+
+`SimulationInfo.world_bounds` says which part of the plane the world covers. A
+client uses it to frame the map; when it is absent, the server predates the
+field and the world spans `[0, x_meters] x [0, y_meters]` of `world_size`. A
+server that sends the bounds also sends `world_size`, as their extents
+(max − min), for older clients.
+
+The bounds are the area of interest, not a wall. A unit, waypoint or location
+may lie outside them, and the server does not reject a command target that
+does. A client should offer targets only inside.
+
+`SimulationInfo.geo_reference` gives the projection from planar meters to
+WGS 84 latitude and longitude. Without it, or with a `projection` the client
+does not know, the client shows no latitude or longitude. Clients derive them
+for display only: the API takes and returns planar meters everywhere, and
+nothing accepts a latitude or longitude.
+
+Neither changes until a reset.
+
+An older client that reads only `world_size` shows the wrong window,
+`[0, world_size]`, for a world whose origin is not its south-west corner. A
+click on its map still sends the coordinates it shows, so a command goes where
+the client says it does.
 
 ## Simulation identity
 

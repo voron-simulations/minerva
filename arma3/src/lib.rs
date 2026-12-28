@@ -8,7 +8,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use arma_rs::{Context, ContextState, Extension, Group, arma};
 use minerva_server::{
-    CommandId, CommandOutcome, CommandSink, GroupId, ServerConfig, ServerHandle, UnitId, proto,
+    CommandId, CommandOutcome, CommandSink, GroupId, ServerConfig, ServerHandle, SimulationInfo,
+    UnitId, WorldBounds, proto,
 };
 
 mod convert;
@@ -164,22 +165,20 @@ fn cmd_sim_info(
             })
         })
         .collect::<Result<Vec<_>, String>>()?;
+    let world_bounds = WorldBounds::from_size(world_size).map_err(|err| err.to_string())?;
     with_server(&ctx, |handle| {
-        handle.state().set_simulation_info(proto::SimulationInfo {
+        handle.state().set_simulation_info(SimulationInfo {
             world_name,
             // Set here rather than passed from SQF: this crate is the Arma 3
             // adapter, so it is the authority on which engine it is.
             engine: "arma3".to_string(),
-            world_size: Some(proto::WorldSize {
-                x_meters: world_size[0],
-                y_meters: world_size[1],
-            }),
+            world_bounds,
+            // Arma's config has a rough latitude and longitude for a map, but
+            // no projection that its grid follows.
+            geo_reference: None,
             factions,
-            // Left empty on purpose: the server reports the command sink's
-            // own list from `GetSimulationInfo`, whatever is cached here.
-            supported_commands: Vec::new(),
-            simulation_start_sim_time: convert::unix_time_from_arma_date(start_date),
-            simulation_start_real_time: std::time::SystemTime::now()
+            start_sim_time: convert::unix_time_from_arma_date(start_date),
+            start_real_time: std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_secs() as i64)
                 .unwrap_or_default(),

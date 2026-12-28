@@ -8,13 +8,44 @@ import "minerva/v1/weather.proto";
 
 option csharp_namespace = "Minerva.Protocol";
 
+// Extents of the world along each axis (max - min). They do not say where the
+// world lies, see WorldBounds.
 message WorldSize {
   double x_meters = 1;
   double y_meters = 2;
 }
 
+// Horizontal extent of the world in the same planar meters as Position:
+// x increases to grid east, y to grid north. min < max on both axes.
+// The origin (0, 0) need not lie inside or at a corner.
+message WorldBounds {
+  double min_x_meters = 1;
+  double min_y_meters = 2;
+  double max_x_meters = 3;
+  double max_y_meters = 4;
+}
+
+// Transverse Mercator on the WGS 84 ellipsoid, latitude of origin 0.
+message TransverseMercator {
+  double central_meridian_degrees = 1;
+  double scale_factor = 2;
+  double false_easting_meters = 3;
+  double false_northing_meters = 4;
+}
+
+// How planar meters map to WGS 84 latitude/longitude.
+message GeoReference {
+  // Unset means a projection this client does not know: treat it as no
+  // geo-reference.
+  oneof projection {
+    TransverseMercator transverse_mercator = 1;
+  }
+}
+
 message SimulationInfo {
   string world_name = 1;
+  // Extents only (max - min of `world_bounds`), kept for clients that predate
+  // `world_bounds`.
   WorldSize world_size = 2;
   repeated Faction factions = 3;
 
@@ -32,6 +63,13 @@ message SimulationInfo {
   // but a server built before this field also sends an empty list, so the two
   // cannot be told apart.
   repeated CommandKind supported_commands = 5;
+
+  // Where the world lies. Absent only from a server that predates the field;
+  // the world then spans [0, world_size] on each axis.
+  WorldBounds world_bounds = 6;
+
+  // Absent when the world has no known relation to real latitude/longitude.
+  GeoReference geo_reference = 7;
 
   int64 simulation_start_sim_time = 10; // in-simulation time at scenario start (unix timestamp)
   int64 simulation_start_real_time = 11; // real world time of simulation start (unix timestamp)

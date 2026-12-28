@@ -5,6 +5,7 @@ use tokio::sync::broadcast;
 
 use crate::ids::{GroupId, UnitId};
 use crate::proto;
+use crate::world::SimulationInfo;
 
 /// Number of buffered messages per update stream before a slow subscriber
 /// starts missing them. A subscriber that lags is aborted rather than
@@ -328,8 +329,8 @@ impl StateCache {
         removed
     }
 
-    pub fn set_simulation_info(&self, info: proto::SimulationInfo) {
-        self.inner.write().simulation_info = Some(info);
+    pub fn set_simulation_info(&self, info: SimulationInfo) {
+        self.inner.write().simulation_info = Some(info.into());
     }
 
     pub fn set_simulation_state(&self, state: proto::SimulationStateUpdate) {
