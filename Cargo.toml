@@ -1,5 +1,8 @@
 [workspace]
-members = ["server", "arma3"]
+members = ["server", "arma3", "dcs", "dcs/module"]
+# What a plain `cargo build` covers. The DCS crates only build one at a time or
+# with their tests, because of where their Lua comes from: see dcs/AGENTS.md.
+default-members = ["server", "arma3"]
 resolver = "3"
 
 [workspace.package]
@@ -12,7 +15,9 @@ anyhow = "1"
 arma-rs = "1.13"
 async-trait = "0.1"
 criterion = "0.8"
+minerva-dcs = { path = "dcs" }
 minerva-server = { path = "server" }
+mlua = "0.12"
 parking_lot = "0.13"
 prost = "0.14"
 tokio = "1"

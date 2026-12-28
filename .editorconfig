@@ -8,6 +8,6 @@ indent_style = space
 indent_size = 2
 
 # rustfmt's default; the arma3 SQF files mix tabs and spaces, so they are left alone.
-[*.{rs,py}]
+[*.{rs,py,lua}]
 indent_style = space
 indent_size = 4

@@ -25,7 +25,7 @@ buf generate   # run from server/
 
 - `cargo test -p minerva-server` — unit tests (`src/*.rs`) plus `tests/grpc.rs` (real `ServerHandle` over a real socket).
 - `cargo llvm-cov -p minerva-server --ignore-filename-regex 'server/src/gen/'` — coverage, excluding generated code.
-- `cargo bench -p minerva-server` — `benches/state.rs` and `benches/geo.rs`; `cargo bench --workspace --no-run` just checks it compiles (CI does this, not a full run).
+- `cargo bench -p minerva-server` — `benches/state.rs` and `benches/geo.rs`; `cargo bench --workspace --exclude minerva-dcs-module --no-run` just checks it compiles (CI does this, not a full run).
 
 ## Gotchas
 

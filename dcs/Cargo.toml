@@ -1,0 +1,37 @@
+[package]
+name = "minerva-dcs"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "Minerva adapter for DCS World: everything but the loadable Lua module"
+repository.workspace = true
+
+# A panic inside the module could take the whole DCS process down with it, so
+# fallible paths must return errors to Lua instead.
+[lints.clippy]
+expect_used = "deny"
+unwrap_used = "deny"
+
+[lib]
+bench = false
+# Not `minerva_dcs`: the loadable module in `module/` has to have that name.
+name = "minerva_dcs_adapter"
+
+[dependencies]
+minerva-server = { workspace = true }
+# DCS runs Lua 5.1. Where the Lua library itself comes from is left to whoever
+# builds the final artifact: `vendored` for the tests, `module` for the plugin.
+mlua = { workspace = true, features = ["lua51"] }
+parking_lot = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+criterion = { workspace = true }
+mlua = { workspace = true, features = ["vendored"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time"] }
+tokio-stream = { workspace = true }
+tonic = { workspace = true, features = ["transport"] }
+
+[[bench]]
+name = "adapter"
+harness = false
