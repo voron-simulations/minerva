@@ -101,6 +101,11 @@ impl Sim {
         expect(lua.load(MOCK).set_name("@dcs_mock.lua").exec());
         let mock: Table = expect(lua.globals().get("mock"));
         expect(mock.set("folder", format!("{}/", folder.display())));
+        let sleep = expect(lua.create_function(|_, seconds: f64| {
+            std::thread::sleep(Duration::from_secs_f64(seconds));
+            Ok(())
+        }));
+        expect(mock.set("sleep", sleep));
         expect(lua.load(scenario).set_name("@scenario").exec());
         Self { lua }
     }
@@ -132,6 +137,12 @@ impl Sim {
         for _ in 0..(seconds * 10.0).round() as usize {
             expect(advance.call::<()>(0.1));
         }
+    }
+
+    /// Lets `seconds` pass at once, as after a stall.
+    pub fn jump(&self, seconds: f64) {
+        self.exec(&format!("mock.advance({seconds})"));
+        self.assert_clean();
     }
 
     pub fn run(&self, seconds: f64) {

@@ -4,15 +4,15 @@
 
 use std::net::SocketAddr;
 use std::sync::{Arc, OnceLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use minerva_server::{GroupId, ServerConfig, ServerHandle, SimulationInfo, proto};
-use mlua::{ErrorContext, FromLua, IntoLua, Lua, LuaString, Table, Value};
+use mlua::{FromLua, IntoLua, Lua, LuaString, Table, Value};
 use parking_lot::Mutex;
 
 use crate::geo;
-use crate::mission::{Assignment, Mission};
-use crate::model::{self, Airbase, Category, GroupSnapshot, UnitSnapshot, Vec3};
+use crate::mission::{Assignment, Mission, Reading};
+use crate::model::{self, Airbase, Category, GroupSnapshot, Planar, UnitSnapshot, Vec3};
 use crate::queue::OrderQueue;
 use crate::tasks::{Node, Step};
 
@@ -30,6 +30,15 @@ pub struct Adapter {
     /// `running`.
     queue: Arc<OrderQueue>,
     running: Mutex<Option<Running>>,
+}
+
+/// What Lua needs to know about a mission that has started.
+struct Started {
+    address: SocketAddr,
+    /// Where to sample the wind.
+    wind_point: Planar,
+    /// What was left out because it made no sense.
+    problems: Vec<String>,
 }
 
 struct Running {
@@ -70,14 +79,17 @@ impl Adapter {
 
     /// Starts the server unless an earlier mission did, and replaces whatever that
     /// mission left behind. Returns the address the server listens on.
-    fn mission_start(&self, info: MissionInfo) -> Result<SocketAddr, String> {
+    fn mission_start(&self, info: MissionInfo) -> Result<Started, String> {
         let midnight = model::midnight(info.year, info.month, info.day)?;
         let airbases = info.airbases.iter().map(|airbase| airbase.position);
-        let points = airbases.chain(info.units).map(|position| {
-            let at = position.planar();
-            [at.east, at.north]
-        });
-        let world_bounds = geo::world_bounds(points)?;
+        let points: Vec<_> = airbases
+            .chain(info.units)
+            .filter(|position| position.is_finite())
+            .map(Vec3::planar)
+            .collect();
+        let world_bounds = geo::world_bounds(points.iter().map(|at| [at.east, at.north]))?;
+        // There are no bounds without a point.
+        let wind_point = *points.first().ok_or("nothing on the map")?;
         let mission = Mission::new(midnight);
 
         let mut guard = self.running.lock();
@@ -104,7 +116,11 @@ impl Adapter {
                 .unwrap_or_default(),
         });
         running.mission = Some(mission);
-        Ok(running.server.local_addr())
+        Ok(Started {
+            address: running.server.local_addr(),
+            wind_point,
+            problems: info.problems,
+        })
     }
 
     fn spawn_server(&self, configured: Option<String>) -> Result<ServerHandle, String> {
@@ -160,31 +176,52 @@ pub fn open(lua: &Lua, adapter: Arc<Adapter>) -> mlua::Result<Table> {
     let a = adapter.clone();
     module.set(
         "mission_start",
-        lua.create_function(move |_, info: MissionInfo| {
-            let address = a.mission_start(info).map_err(mlua::Error::runtime)?;
-            Ok(address.to_string())
+        lua.create_function(move |lua, info: MissionInfo| {
+            let started = a.mission_start(info).map_err(mlua::Error::runtime)?;
+            let result = lua.create_table()?;
+            result.set("address", started.address.to_string())?;
+            result.set("wind_point", vec2(lua, started.wind_point)?)?;
+            result.set("problems", started.problems)?;
+            Ok(result)
         })?,
     )?;
 
     let a = adapter.clone();
     module.set(
-        "roster",
-        lua.create_function(move |_, names: Vec<LuaString>| {
-            let present = names.iter().map(group_id).collect();
-            a.with_mission(|_, mission| Ok(mission.roster(&present)))
+        "begin_sweep",
+        lua.create_function(move |_, items: usize| {
+            a.with_mission(|_, mission| {
+                mission.begin_sweep(items);
+                Ok(())
+            })
+        })?,
+    )?;
+
+    let a = adapter.clone();
+    module.set(
+        "end_sweep",
+        lua.create_function(move |_, ()| {
+            a.with_mission(|_, mission| {
+                mission.end_sweep();
+                Ok(())
+            })
         })?,
     )?;
 
     let a = adapter.clone();
     module.set(
         "groups",
-        lua.create_function(move |_, (batch, elapsed): (Vec<GroupSnapshot>, f64)| {
-            a.with_mission(|server, mission| {
-                mission
-                    .update(server.state(), &batch, elapsed)
-                    .map_err(mlua::Error::runtime)
-            })
-        })?,
+        lua.create_function(
+            move |lua, (batch, items, elapsed): (Vec<Value>, usize, f64)| {
+                let (batch, problems) = decode_groups(batch, lua);
+                a.with_mission(|server, mission| {
+                    mission
+                        .update(server.state(), &batch, items, elapsed)
+                        .map_err(mlua::Error::runtime)
+                })?;
+                Ok(problems)
+            },
+        )?,
     )?;
 
     let a = adapter.clone();
@@ -220,11 +257,12 @@ pub fn open(lua: &Lua, adapter: Arc<Adapter>) -> mlua::Result<Table> {
     let a = adapter.clone();
     module.set(
         "airbases",
-        lua.create_function(move |_, airbases: Vec<Airbase>| {
+        lua.create_function(move |lua, airbases: Vec<Value>| {
+            let (airbases, problems) = decode_each::<Airbase>(airbases, lua);
             a.with_mission(|server, _| {
                 let locations = airbases.iter().filter_map(model::location).collect();
                 server.state().set_locations(locations);
-                Ok(())
+                Ok(problems)
             })
         })?,
     )?;
@@ -232,9 +270,18 @@ pub fn open(lua: &Lua, adapter: Arc<Adapter>) -> mlua::Result<Table> {
     let a = adapter.clone();
     module.set(
         "poll",
-        lua.create_function(move |_, (max, now): (usize, f64)| {
+        lua.create_function(move |lua, (max, now, clock): (usize, f64, f64)| {
             a.with_mission(|server, mission| {
-                Ok(mission.poll(&a.queue, server.dispatcher(), max, now))
+                let dispatcher = server.dispatcher();
+                let orders = mission.poll(&a.queue, dispatcher, max, now, clock);
+                let (orders, failed) = convert_each(orders, |order| {
+                    let ticket = order.ticket;
+                    order.into_lua(lua).map_err(|err| (ticket, err))
+                });
+                for (ticket, err) in failed {
+                    mission.ack(dispatcher, ticket, Err(&err.to_string()));
+                }
+                Ok((orders, mission.slice()))
             })
         })?,
     )?;
@@ -243,9 +290,16 @@ pub fn open(lua: &Lua, adapter: Arc<Adapter>) -> mlua::Result<Table> {
     type PlanArgs = (u64, Option<GroupSnapshot>, Vec<f64>);
     module.set(
         "plan",
-        lua.create_function(move |_, (ticket, group, heights): PlanArgs| {
+        lua.create_function(move |lua, (ticket, group, heights): PlanArgs| {
             a.with_mission(|server, mission| {
-                Ok(mission.plan(server.dispatcher(), ticket, group.as_ref(), &heights))
+                let dispatcher = server.dispatcher();
+                let Some(steps) = mission.plan(dispatcher, ticket, group.as_ref(), &heights) else {
+                    return Ok(None);
+                };
+                // First, as it can fail and takes time.
+                let steps = steps.into_lua(lua)?;
+                let handed_over = mission.hand_over(dispatcher, ticket, Instant::now());
+                Ok(handed_over.then_some(steps))
             })
         })?,
     )?;
@@ -279,6 +333,56 @@ fn group_id(name: &LuaString) -> GroupId {
     text(name).into()
 }
 
+/// Converts what it can. One item that fails must not take the others with it.
+fn convert_each<T, U, E>(
+    items: Vec<T>,
+    convert: impl FnMut(T) -> Result<U, E>,
+) -> (Vec<U>, Vec<E>) {
+    let mut converted = Vec::with_capacity(items.len());
+    let mut failed = Vec::new();
+    for result in items.into_iter().map(convert) {
+        match result {
+            Ok(item) => converted.push(item),
+            Err(err) => failed.push(err),
+        }
+    }
+    (converted, failed)
+}
+
+fn decode_each<T: FromLua>(items: Vec<Value>, lua: &Lua) -> (Vec<T>, Vec<String>) {
+    convert_each(items, |item| {
+        let name = name_of(&item).map(|name| model::text(&name));
+        T::from_lua(item, lua).map_err(|err| describe(name.as_deref(), &err))
+    })
+}
+
+fn decode_groups(batch: Vec<Value>, lua: &Lua) -> (Vec<Reading>, Vec<String>) {
+    let mut problems = Vec::new();
+    let (readings, nameless) = convert_each(batch, |item| {
+        let name = name_of(&item).map(|name| model::text(&name));
+        match (GroupSnapshot::from_lua(item, lua), name) {
+            (Ok(snapshot), _) => Ok(Reading::Group(snapshot)),
+            (Err(err), Some(name)) => {
+                problems.push(describe(Some(&name), &err));
+                Ok(Reading::Unreadable(name.into()))
+            }
+            (Err(err), None) => Err(describe(None, &err)),
+        }
+    });
+    problems.extend(nameless);
+    (readings, problems)
+}
+
+/// The name in a table that may otherwise be unusable.
+fn name_of(item: &Value) -> Option<Vec<u8>> {
+    let name: LuaString = item.as_table()?.raw_get("name").ok()?;
+    Some(name.as_bytes().to_vec())
+}
+
+fn describe(name: Option<&str>, err: &mlua::Error) -> String {
+    format!("cannot use {}: {err}", name.unwrap_or("something nameless"))
+}
+
 struct MissionInfo {
     theatre: String,
     year: i64,
@@ -289,6 +393,8 @@ struct MissionInfo {
     airbases: Vec<Airbase>,
     /// Positions of all units, for the bounds of the world.
     units: Vec<Vec3>,
+    /// What was wrong with the airbases and units left out above.
+    problems: Vec<String>,
 }
 
 fn table(value: Value, lua: &Lua) -> mlua::Result<Table> {
@@ -296,16 +402,19 @@ fn table(value: Value, lua: &Lua) -> mlua::Result<Table> {
 }
 
 /// Names the field in the error: without it, all the log would say is that
-/// something was nil.
+/// something was nil. Not mlua's own context, of which only the outermost is kept.
 fn field<T: FromLua>(table: &Table, name: &str) -> mlua::Result<T> {
     table
         .get(name)
-        .with_context(|_| format!("field {name:?} is unusable"))
+        .map_err(|err| mlua::Error::runtime(format!("field {name:?}: {err}")))
 }
 
 impl FromLua for MissionInfo {
     fn from_lua(value: Value, lua: &Lua) -> mlua::Result<Self> {
         let info = table(value, lua)?;
+        let (airbases, mut problems) = decode_each(field(&info, "airbases")?, lua);
+        let (units, unit_problems) = decode_each(field(&info, "units")?, lua);
+        problems.extend(unit_problems);
         Ok(Self {
             theatre: text(&field(&info, "theatre")?),
             year: field(&info, "year")?,
@@ -313,8 +422,9 @@ impl FromLua for MissionInfo {
             day: field(&info, "day")?,
             abs_time: field(&info, "abs_time")?,
             listen_address: field(&info, "listen_address")?,
-            airbases: field(&info, "airbases")?,
-            units: field(&info, "units")?,
+            airbases,
+            units,
+            problems,
         })
     }
 }
@@ -364,6 +474,10 @@ impl FromLua for UnitSnapshot {
 impl FromLua for GroupSnapshot {
     fn from_lua(value: Value, lua: &Lua) -> mlua::Result<Self> {
         let group = table(value, lua)?;
+        // Set by the script when it could not read the group itself.
+        if let Some(problem) = field::<Option<LuaString>>(&group, "problem")? {
+            return Err(mlua::Error::runtime(text(&problem)));
+        }
         let category = Category::try_from(field::<i64>(&group, "category")?);
         Ok(Self {
             name: field::<LuaString>(&group, "name")?.as_bytes().to_vec(),
@@ -374,16 +488,21 @@ impl FromLua for GroupSnapshot {
     }
 }
 
+/// A DCS Vec2: `x` north, `y` east.
+fn vec2(lua: &Lua, at: Planar) -> mlua::Result<Table> {
+    lua.create_table_from([("x", at.north), ("y", at.east)])
+}
+
 impl IntoLua for Assignment {
     fn into_lua(self, lua: &Lua) -> mlua::Result<Value> {
         let assignment = lua.create_table()?;
         assignment.set("ticket", self.ticket)?;
         assignment.set("group", lua.create_string(&self.group)?)?;
-        let points = self
-            .points
-            .iter()
-            .map(|point| lua.create_table_from([("x", point.north), ("y", point.east)]))
-            .collect::<mlua::Result<Vec<_>>>()?;
+        // One by one: collecting them first would keep a Lua stack slot for each.
+        let points = lua.create_table()?;
+        for point in self.points {
+            points.push(vec2(lua, point)?)?;
+        }
         assignment.set("points", points)?;
         assignment.into_lua(lua)
     }
@@ -429,5 +548,11 @@ mod tests {
     #[test]
     fn the_adapter_is_shared_by_the_process() {
         assert!(Arc::ptr_eq(&global(), &global()));
+    }
+
+    #[test]
+    fn one_failed_conversion_leaves_the_others_alone() {
+        let halve = |n: i32| if n % 2 == 0 { Ok(n / 2) } else { Err(n) };
+        assert_eq!(convert_each(vec![2, 3, 4], halve), (vec![1, 2], vec![3]));
     }
 }

@@ -49,6 +49,12 @@ local ok, failure = pcall(function()
         end
     end
 
+    local function report_all(problems)
+        for _, problem in ipairs(problems) do
+            report_once(problem)
+        end
+    end
+
     -- Reading the engine --------------------------------------------------------
 
     local function read_unit(unit)
@@ -93,59 +99,60 @@ local ok, failure = pcall(function()
         return group:isExist() and group:getSize() > 0
     end
 
-    local function living_groups()
-        local groups = {}
-        for _, side in pairs(coalition.side) do
-            for _, group in pairs(coalition.getGroups(side)) do
-                if is_alive(group) then
-                    groups[#groups + 1] = group
-                end
-            end
-        end
-        return groups
+    local function read_airbase(airbase)
+        return {
+            name = airbase:getName(),
+            category = airbase:getDesc().category,
+            coalition = airbase:getCoalition(),
+            position = airbase:getPoint(),
+        }
     end
 
-    local function read_airbases()
-        local airbases = {}
-        for _, airbase in pairs(world.getAirbases()) do
-            airbases[#airbases + 1] = {
-                name = airbase:getName(),
-                category = airbase:getDesc().category,
-                coalition = airbase:getCoalition(),
-                position = airbase:getPoint(),
-            }
+    -- Calls `read` on every object and leaves out those it fails for.
+    local function read_all(objects, read)
+        local results = {}
+        for _, object in pairs(objects) do
+            local success, result = pcall(read, object)
+            if success then
+                results[#results + 1] = result
+            else
+                report_once(result)
+            end
         end
-        return airbases
+        return results
     end
 
     -- Start ---------------------------------------------------------------------
 
-    local wind_point -- where the wind is sampled
+    local wind_point
 
     local function start()
-        local airbases = read_airbases()
         local units = {}
-        for _, group in pairs(living_groups()) do
-            for _, unit in pairs(group:getUnits()) do
-                units[#units + 1] = unit:getPoint()
-            end
+        for _, side in pairs(coalition.side) do
+            read_all(coalition.getGroups(side), function(group)
+                if is_alive(group) then
+                    for _, unit in pairs(group:getUnits()) do
+                        if unit:isExist() then
+                            units[#units + 1] = unit:getPoint()
+                        end
+                    end
+                end
+            end)
         end
         local date = env.mission.date
-        local address = minerva.mission_start({
+        local started = minerva.mission_start({
             theatre = env.mission.theatre,
             year = date.Year,
             month = date.Month,
             day = date.Day,
             abs_time = timer.getAbsTime(),
             listen_address = config.listen_address,
-            airbases = airbases,
+            airbases = read_all(world.getAirbases(), read_airbase),
             units = units,
         })
-        -- At ground level the engine always reports calm.
-        local point = airbases[1] and airbases[1].position or units[1]
-        local ground = land.getHeight({ x = point.x, y = point.z })
-        wind_point = { x = point.x, y = ground + 10, z = point.z }
-        env.info("[minerva] gRPC listening on " .. address)
+        report_all(started.problems)
+        wind_point = started.wind_point
+        env.info("[minerva] gRPC listening on " .. started.address)
     end
 
     -- Orders --------------------------------------------------------------------
@@ -161,14 +168,19 @@ local ok, failure = pcall(function()
         if steps then
             local controller = group:getController()
             for _, step in ipairs(steps) do
-                controller[step.method](controller, step.argument)
+                -- Not every method takes one, and a nil is an argument too.
+                if step.argument then
+                    controller[step.method](controller, step.argument)
+                else
+                    controller[step.method](controller)
+                end
             end
             minerva.ack(order.ticket, true)
         end
     end
 
-    local function carry_out_orders(now)
-        for _, order in ipairs(minerva.poll(ORDERS_PER_TICK, now)) do
+    local function carry_out_all(orders)
+        for _, order in ipairs(orders) do
             local done, problem = pcall(carry_out, order)
             if not done then
                 minerva.ack(order.ticket, false, tostring(problem))
@@ -179,64 +191,135 @@ local ok, failure = pcall(function()
 
     -- State ---------------------------------------------------------------------
 
-    local groups, next_group, slice = {}, 1, 0
+    -- A sweep first lists what there is, one call to the engine per tick, and then
+    -- reads it bit by bit. Airbases come first in `items`, groups after them.
+    local phase = "idle" -- or "list" or "read"
     local sweep_due, airbases_due = 0, 0
+    local sources, items, airbase_count, next_item = {}, {}, 0, 1
+    local airbases = {}
+
+    local function append(objects)
+        for _, object in pairs(objects) do
+            items[#items + 1] = object
+        end
+    end
+
+    local function report_weather()
+        local ground = land.getHeight(wind_point)
+        -- At ground level the engine always reports calm.
+        local point = { x = wind_point.x, y = ground + 10, z = wind_point.y }
+        minerva.sim({ abs_time = timer.getAbsTime(), wind = atmosphere.getWind(point) })
+    end
 
     local function begin_sweep(now)
         sweep_due = now + SWEEP
-        minerva.sim({ abs_time = timer.getAbsTime(), wind = atmosphere.getWind(wind_point) })
+        items, airbase_count, next_item, airbases = {}, 0, 1, {}
+        sources = {}
         if now >= airbases_due then
             airbases_due = now + AIRBASE_REFRESH
-            minerva.airbases(read_airbases())
-        end
-        groups, next_group = living_groups(), 1
-        local names = {}
-        for i, group in ipairs(groups) do
-            names[i] = group:getName()
-        end
-        slice = minerva.roster(names)
-    end
-
-    local function read_slice()
-        local began = clock()
-        local batch = {}
-        local last = math.min(next_group + slice - 1, #groups)
-        for i = next_group, last do
-            local read, state = pcall(read_group, groups[i])
-            if read then
-                batch[#batch + 1] = state
-            else
-                report_once(state)
+            sources[1] = function()
+                append(world.getAirbases())
+                airbase_count = #items
             end
         end
-        next_group = last + 1
-        slice = minerva.groups(batch, clock() - began)
+        for _, side in pairs(coalition.side) do
+            sources[#sources + 1] = function() append(coalition.getGroups(side)) end
+        end
+        phase = "list"
+        local success, problem = pcall(report_weather)
+        if not success then
+            report_once(problem)
+        end
+    end
+
+    local function list_next()
+        table.remove(sources, 1)()
+        if #sources == 0 then
+            minerva.begin_sweep(#items)
+            phase = "read"
+        end
+    end
+
+    -- A group that is there but cannot be read has to be told apart from one that
+    -- is gone.
+    local function unreadable(group, problem)
+        local success, name = pcall(group.getName, group)
+        return { name = success and name or nil, problem = tostring(problem) }
+    end
+
+    local function read_slice(slice)
+        local began = clock()
+        local first, last = next_item, math.min(next_item + slice - 1, #items)
+        local batch = {}
+        for i = first, last do
+            local item = items[i]
+            if i <= airbase_count then
+                airbases[#airbases + 1] = read_all({ item }, read_airbase)[1]
+            else
+                local success, result = pcall(function()
+                    return is_alive(item) and read_group(item) or nil
+                end)
+                if not success then
+                    result = unreadable(item, result)
+                end
+                -- Nothing for a dead group, which is how the module notices.
+                batch[#batch + 1] = result
+            end
+        end
+        next_item = last + 1
+        report_all(minerva.groups(batch, last - first + 1, clock() - began))
+        if next_item > #items then
+            phase = "idle"
+            minerva.end_sweep()
+            if airbase_count > 0 then
+                report_all(minerva.airbases(airbases))
+            end
+        end
     end
 
     -- Clock ---------------------------------------------------------------------
 
+    local yielded = false
+
+    local function run_tick()
+        local now = timer.getTime()
+        local orders, slice = minerva.poll(ORDERS_PER_TICK, now, clock())
+        carry_out_all(orders)
+        -- Orders are work enough for one tick, but must not keep the state from
+        -- ever being read.
+        yielded = #orders > 0 and not yielded
+        if yielded then
+            return
+        elseif phase == "list" then
+            list_next()
+        elseif phase == "read" then
+            read_slice(slice)
+        elseif now >= sweep_due then
+            begin_sweep(now)
+        else
+            minerva.groups({}, 0, 0) -- removes what vanished
+        end
+    end
+
     local started = false
 
-    local function tick(_, now)
+    local function tick()
         if not started then
             local success, problem = pcall(start)
             if not success then
                 report_once(problem)
-                return now + START_RETRY
+                return timer.getTime() + START_RETRY
             end
             started = true
         end
-        local success, problem = pcall(function()
-            carry_out_orders(now)
-            if next_group > #groups and now >= sweep_due then
-                begin_sweep(now)
-            end
-            read_slice()
-        end)
+        local success, problem = pcall(run_tick)
         if not success then
             report_once(problem)
+            phase = "idle"
         end
-        return now + TICK
+        -- Counted from now rather than from when this tick was due, or DCS would
+        -- run all those it missed at once after a stall.
+        return timer.getTime() + TICK
     end
 
     local events = {}

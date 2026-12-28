@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
 use minerva_dcs_adapter::geo::world_bounds;
-use minerva_dcs_adapter::mission::Mission;
+use minerva_dcs_adapter::mission::{Mission, Reading};
 use minerva_dcs_adapter::model::{Category, GroupSnapshot, UnitSnapshot, Vec3};
 use minerva_dcs_adapter::queue::{Order, OrderKind, OrderQueue};
 use minerva_server::{CommandId, Dispatcher, StateCache};
@@ -18,11 +18,11 @@ use common::{EMPTY_MAP, Sim, adapter, any_port};
 
 const GROUPS: usize = 500;
 const UNITS_PER_GROUP: usize = 4;
-/// What the adapter reads at most in one tick.
+/// What the adapter publishes at most in one tick.
 const SLICE: usize = 64;
 
 /// All groups change with every call, the worst case for the cache.
-fn snapshots(step: u32) -> Vec<GroupSnapshot> {
+fn snapshots(step: u32) -> Vec<Reading> {
     (0..GROUPS)
         .map(|g| GroupSnapshot {
             name: format!("Group {g}").into_bytes(),
@@ -51,14 +51,17 @@ fn snapshots(step: u32) -> Vec<GroupSnapshot> {
                 })
                 .collect(),
         })
+        .map(Reading::Group)
         .collect()
 }
 
 /// The Rust part alone: mapping and caching 500 groups of 4 units.
 fn sweep_publish(c: &mut Criterion) {
+    let (queue, dispatcher) = orders();
     let cache = StateCache::new();
     let mut mission = Mission::new(0);
     let mut step = 0;
+    let mut clock = 0.0;
     c.bench_function("sweep_publish_500_groups_2000_units", |b| {
         b.iter_batched(
             || {
@@ -67,7 +70,10 @@ fn sweep_publish(c: &mut Criterion) {
             },
             |groups| {
                 for slice in groups.chunks(SLICE) {
-                    black_box(mission.update(&cache, slice, 0.0)).ok();
+                    clock += 0.1;
+                    mission.poll(&queue, &dispatcher, 0, clock, clock);
+                    let published = mission.update(&cache, slice, slice.len(), 0.0);
+                    assert!(black_box(published).is_ok());
                 }
             },
             BatchSize::LargeInput,
@@ -91,18 +97,40 @@ fn sweep_through_lua(c: &mut Criterion) {
     c.bench_function("ten_ticks_500_groups_2000_units", |b| {
         b.iter(|| sim.run_unchecked(1.0));
     });
+    // The frame that suffers most, over a sweep and its start.
+    c.bench_function("longest_of_20_ticks_500_groups_2000_units", |b| {
+        b.iter_custom(|iterations| {
+            (0..iterations)
+                .map(|_| {
+                    let tick = || {
+                        let started = Instant::now();
+                        sim.run_unchecked(0.1);
+                        started.elapsed()
+                    };
+                    (0..20).map(|_| tick()).max().unwrap_or_default()
+                })
+                .sum()
+        });
+    });
 }
 
-fn order_poll(c: &mut Criterion) {
+fn orders() -> (Arc<OrderQueue>, Dispatcher) {
     let timeout = Duration::from_secs(5);
     let queue = Arc::new(OrderQueue::new(timeout));
     let dispatcher = Dispatcher::new(queue.clone(), timeout);
+    (queue, dispatcher)
+}
+
+fn order_poll(c: &mut Criterion) {
+    let (queue, dispatcher) = orders();
     let cache = StateCache::new();
     let mut mission = Mission::new(0);
-    mission.update(&cache, &snapshots(0)[..SLICE], 0.0).ok();
+    mission
+        .update(&cache, &snapshots(0)[..SLICE], SLICE, 0.0)
+        .ok();
 
     c.bench_function("poll_empty", |b| {
-        b.iter(|| black_box(mission.poll(&queue, &dispatcher, 8, 0.0)));
+        b.iter(|| black_box(mission.poll(&queue, &dispatcher, 8, 0.0, 0.0)));
     });
     c.bench_function("poll_8_orders", |b| {
         b.iter(|| {
@@ -113,7 +141,7 @@ fn order_poll(c: &mut Criterion) {
                 };
                 queue.push(CommandId::from(i), order, Instant::now());
             }
-            black_box(mission.poll(&queue, &dispatcher, 8, 0.0))
+            black_box(mission.poll(&queue, &dispatcher, 8, 0.0, 0.0))
         });
     });
 }

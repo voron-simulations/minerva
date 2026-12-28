@@ -11,8 +11,14 @@ mock = {
     time = 0,
     start_time = 28800, -- 08:00
     paused = false,
+    clock = 0, -- real time in seconds, as os.clock shows it
+    speed = 1, -- simulation seconds per real second; 0 stops the real clock
+    read_cost = 0, -- real seconds that reading a group takes
+    height_cost = 0, -- real seconds that land.getHeight actually sleeps
+    sleep = nil, -- set by the harness
     ground = 50, -- terrain height everywhere
     folder = nil, -- set by the harness: what lfs.writedir() returns
+    timer_runs = 0,
     calls = {}, -- every controller call: { group = ..., method = ..., argument = ... }
 }
 
@@ -176,6 +182,11 @@ local function controller_call(method, known)
 end
 
 local Controller = class("Controller", {
+    resetTask = function(self, ...)
+        check(select("#", ...) == 0, "resetTask takes no argument")
+        mock.calls[#mock.calls + 1] = { group = self.group.name, method = "resetTask", argument = {} }
+        self.group.route = false
+    end,
     setTask = controller_call("setTask", tasks),
     setCommand = controller_call("setCommand", commands),
 })
@@ -184,7 +195,13 @@ local Controller = class("Controller", {
 
 local GroupMethods = class("Group", {
     isExist = function(self) return not self.dead end,
-    getSize = function(self) return #self.units end,
+    getSize = function(self)
+        local size = 0
+        for _, unit in ipairs(self.units) do
+            if not unit.dead then size = size + 1 end
+        end
+        return size
+    end,
     getName = function(self) return self.name end,
     getCoalition = function(self) return self.coalition end,
     getCategory = function(self) return self.category end,
@@ -195,6 +212,8 @@ local GroupMethods = class("Group", {
         if self.unreadable then
             error("cannot read " .. self.name)
         end
+        mock.clock = mock.clock + mock.read_cost
+        -- Units that are dead stay in the list for a while.
         return { unpack(self.units) }
     end,
     getController = function(self)
@@ -284,10 +303,11 @@ function mock.kill(name)
 end
 
 function mock.kill_unit(name, index)
-    table.remove(groups_by_name[name].units, index).dead = true
+    groups_by_name[name].units[index].dead = true
 end
 
 function mock.add_airbase(spec)
+    spec.unreadable = spec.unreadable or false
     airbases[#airbases + 1] = spec
 end
 
@@ -307,7 +327,14 @@ end
 local function move(group, dt)
     local target = group.route and not group.stopped and group.route[group.next_point]
     if not target then return end
-    local lead = group.units[1].position
+    local lead
+    for _, unit in ipairs(group.units) do
+        if not unit.dead then
+            lead = unit.position
+            break
+        end
+    end
+    if not lead then return end
     local north, east = target.x - lead.x, target.y - lead.z
     local distance = math.sqrt(north * north + east * east)
     local step = target.speed * dt
@@ -328,15 +355,20 @@ end
 function mock.advance(dt)
     if mock.paused then return end
     mock.time = mock.time + dt
+    if mock.speed > 0 then
+        mock.clock = mock.clock + dt / mock.speed
+    end
     for _, group in ipairs(groups) do
         move(group, dt)
     end
     local due = timers
     timers = {}
     for _, entry in ipairs(due) do
-        -- Tolerates the rounding errors of adding up ticks.
-        if entry.time <= mock.time + 1e-6 then
-            entry.time = entry.callback(entry.argument, mock.time)
+        -- A callback that is overdue several times over runs as often, back to
+        -- back. Tolerates the rounding errors of adding up ticks.
+        while entry.time and entry.time <= mock.time + 1e-6 do
+            mock.timer_runs = mock.timer_runs + 1
+            entry.time = entry.callback(entry.argument, entry.time)
         end
         if entry.time then
             timers[#timers + 1] = entry
@@ -380,7 +412,12 @@ Group = strict("Group", {
 
 local Airbase = class("Airbase", {
     getName = function(self) return self.name end,
-    getDesc = function(self) return strict("desc", { category = self.category }) end,
+    getDesc = function(self)
+        if self.unreadable then
+            error("cannot read " .. self.name)
+        end
+        return strict("desc", { category = self.category })
+    end,
     getCoalition = function(self) return self.coalition end,
     getPoint = function(self) return vec3(self.x, self.y, self.z) end,
 })
@@ -407,6 +444,7 @@ atmosphere = strict("atmosphere", {
 land = strict("land", {
     getHeight = function(point)
         check(is_number(point.x) and is_number(point.y), "getHeight takes a Vec2")
+        if mock.height_cost > 0 then mock.sleep(mock.height_cost) end
         return mock.ground
     end,
 })
@@ -425,6 +463,10 @@ env = strict("env", {
         date = strict("date", { Year = 2026, Month = 1, Day = 1 }),
     }),
 })
+
+-- Real time only passes when a test says so, which keeps the adapter's pacing
+-- the same on every machine.
+os = strict("os", { clock = function() return mock.clock end })
 
 -- Exists only until the sanitise block of MissionScripting.lua.
 lfs = strict("lfs", {

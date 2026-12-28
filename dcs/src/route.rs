@@ -35,10 +35,18 @@ pub struct Route {
     /// Where the current leg started, and whether the group has left there.
     leg_start: Planar,
     departed: bool,
+    /// Mission time at which the group was given the route.
+    ordered_at: f64,
 }
 
 impl Route {
-    pub fn new(order: RouteOrder, waypoints: Vec<Waypoint>, start: Planar, radius: f64) -> Self {
+    pub fn new(
+        order: RouteOrder,
+        waypoints: Vec<Waypoint>,
+        start: Planar,
+        radius: f64,
+        ordered_at: f64,
+    ) -> Self {
         Self {
             order,
             waypoints,
@@ -46,7 +54,12 @@ impl Route {
             radius,
             leg_start: start,
             departed: false,
+            ordered_at,
         }
+    }
+
+    pub fn ordered_at(&self) -> f64 {
+        self.ordered_at
     }
 
     pub fn order(&self) -> &RouteOrder {
@@ -119,6 +132,7 @@ mod tests {
                 .collect(),
             at(start),
             RADIUS,
+            0.0,
         )
     }
 

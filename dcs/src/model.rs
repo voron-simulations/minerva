@@ -36,7 +36,7 @@ impl Vec3 {
         }
     }
 
-    fn is_finite(self) -> bool {
+    pub fn is_finite(self) -> bool {
         [self.x, self.y, self.z].iter().all(|c| c.is_finite())
     }
 }
@@ -130,6 +130,7 @@ impl GroupSnapshot {
         self.units.iter().find(|unit| unit.position.is_finite())
     }
 
+    /// Whether any of its units is a player's, not only the leader.
     pub fn has_player(&self) -> bool {
         self.units.iter().any(|unit| unit.is_player)
     }
@@ -165,7 +166,7 @@ impl GroupSnapshot {
             has_task: !waypoints.is_empty(),
             waypoints,
             units: Vec::new(),
-            player_controlled: self.has_player(),
+            player_controlled: self.leader().is_some_and(|leader| leader.is_player),
         };
         (group, units)
     }
@@ -200,9 +201,9 @@ impl GroupSnapshot {
                     ..Default::default()
                 }),
                 velocity: Some(proto::Velocity {
-                    x: round_to(unit.velocity.z, 1e-2) as f32,
-                    y: round_to(unit.velocity.x, 1e-2) as f32,
-                    z: round_to(unit.velocity.y, 1e-2) as f32,
+                    x: round_to(finite(unit.velocity.z), 1e-2) as f32,
+                    y: round_to(finite(unit.velocity.x), 1e-2) as f32,
+                    z: round_to(finite(unit.velocity.y), 1e-2) as f32,
                 }),
                 health: Some(proto::HealthState {
                     health: ceil_to(health(unit), 1e-3) as f32,
@@ -238,9 +239,15 @@ fn position(at: Planar, altitude: f64) -> proto::Position {
 
 /// Degrees clockwise from grid north, in `[0, 360)`.
 fn heading(forward: Vec3) -> f32 {
-    let degrees = forward.z.atan2(forward.x).to_degrees();
+    let degrees = finite(forward.z.atan2(forward.x).to_degrees());
     // Reduced after rounding, which can turn 359.96 into 360.
     (round_to(degrees, 0.1).rem_euclid(360.0)) as f32
+}
+
+/// Replaces what is not a number by 0. NaN differs from itself, so a group with
+/// one in it would count as changed every time it is read.
+fn finite(value: f64) -> f64 {
+    if value.is_finite() { value } else { 0.0 }
 }
 
 /// Clamps to `[0, 1]`; what is not a number counts as nothing.
@@ -301,8 +308,8 @@ pub fn weather(wind: Vec3) -> proto::Weather {
     let Planar { east, north } = wind.planar();
     proto::Weather {
         overcast: 0.0,
-        wind_speed: round_to(east.hypot(north), 1e-2) as f32,
-        wind_direction: north.atan2(east) as f32,
+        wind_speed: round_to(finite(east.hypot(north)), 1e-2) as f32,
+        wind_direction: finite(north.atan2(east)) as f32,
     }
 }
 
@@ -498,13 +505,38 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn one_player_makes_the_group_player_controlled() {
+    fn a_group_is_player_controlled_if_a_player_leads_it() {
         let player = UnitSnapshot {
             is_player: true,
             ..unit("p")
         };
-        let mixed = group(Category::Airplane, vec![unit("u"), player]);
-        assert!(mixed.report(None).0.player_controlled);
+        let led = group(Category::Airplane, vec![player.clone(), unit("u")]);
+        assert!(led.report(None).0.player_controlled);
+        let joined = group(Category::Airplane, vec![unit("u"), player]);
+        assert!(!joined.report(None).0.player_controlled);
+        assert!(joined.has_player());
+    }
+
+    #[test]
+    fn values_that_are_not_numbers_do_not_reach_clients() {
+        let nan = Vec3 {
+            x: f64::NAN,
+            y: f64::INFINITY,
+            z: f64::NEG_INFINITY,
+        };
+        let broken = UnitSnapshot {
+            forward: nan,
+            velocity: nan,
+            life: f64::NAN,
+            fuel: f64::NAN,
+            ..unit("u")
+        };
+        let group = group(Category::Airplane, vec![broken]);
+        assert_eq!(group.report(None), group.report(None));
+        let state = unit_state(&group.report(None).1[0]).clone();
+        assert_eq!(state.velocity, Some(proto::Velocity::default()));
+        assert_eq!(state.orientation, Some(proto::Orientation::default()));
+        assert_eq!(weather(nan), proto::Weather::default());
     }
 
     #[test]

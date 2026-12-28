@@ -70,9 +70,9 @@ fn calls_outside_a_mission_are_errors() {
     // Nothing to stop yet, which is fine.
     common::simulation_stop(&hook);
     for (call, expected) in [
-        ("minerva.roster({})", "no mission is running"),
+        ("minerva.begin_sweep(0)", "no mission is running"),
         ("minerva.hook('nonsense')", "unknown hook event"),
-        ("minerva.mission_start({})", "theatre"),
+        ("minerva.mission_start({})", "airbases"),
     ] {
         let code = format!(
             "local minerva = require('minerva_dcs')

@@ -60,10 +60,12 @@ impl Order {
     }
 }
 
-struct Queued {
-    id: CommandId,
-    order: Order,
-    deadline: Instant,
+/// An order and until when it may be started.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Queued {
+    pub id: CommandId,
+    pub order: Order,
+    pub deadline: Instant,
 }
 
 /// Filled by the gRPC threads through [`CommandSink`], emptied by the simulation
@@ -96,14 +98,11 @@ impl OrderQueue {
     }
 
     /// Takes the oldest `max` orders that may still be started.
-    pub fn pop(&self, max: usize, now: Instant) -> Vec<(CommandId, Order)> {
+    pub fn pop(&self, max: usize, now: Instant) -> Vec<Queued> {
         let mut orders = self.orders.lock();
         drop_expired(&mut orders, now);
         let count = orders.len().min(max);
-        orders
-            .drain(..count)
-            .map(|queued| (queued.id, queued.order))
-            .collect()
+        orders.drain(..count).collect()
     }
 
     pub fn clear(&self) {
@@ -146,8 +145,8 @@ mod tests {
         }
     }
 
-    fn groups(orders: &[(CommandId, Order)]) -> Vec<&str> {
-        orders.iter().map(|(_, o)| o.group.as_str()).collect()
+    fn groups(orders: &[Queued]) -> Vec<&str> {
+        orders.iter().map(|q| q.order.group.as_str()).collect()
     }
 
     #[test]

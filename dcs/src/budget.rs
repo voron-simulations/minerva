@@ -1,10 +1,15 @@
-//! How many groups to read in one tick. Reading happens on the simulation's own
-//! thread, so every millisecond spent here is taken from the frame.
+//! How much to read in one tick. Reading happens on the simulation's own thread,
+//! so every millisecond spent here is taken from the frame.
 
-/// The most groups touched (pushed or removed) in one tick. Every touched group
-/// can become one broadcast event and the server aborts a subscriber that falls
-/// 256 events behind, so this leaves a slow one several ticks to catch up.
+/// The most groups published or removed per tick. Every one can become a
+/// broadcast event, and the server aborts a subscriber that falls 256 events
+/// behind, so this leaves a slow one several ticks to catch up.
 pub const MAX_PER_TICK: usize = 64;
+
+/// The limit above also holds for this many seconds of real time, because the
+/// simulation can run faster than that and subscribers do not. Shorter than a
+/// tick at normal speed, so that it makes no difference there.
+const WINDOW: f64 = 0.05;
 
 /// How many ticks a sweep over all groups is spread across if the time budget
 /// allows: with a tick every 100 ms, about a second.
@@ -24,44 +29,69 @@ const SMOOTHING: f64 = 0.1;
 
 #[derive(Debug, Clone)]
 pub struct Budget {
-    groups: usize,
-    /// Moving average of the seconds one group costs.
+    /// Groups and airbases to read in this sweep.
+    items: usize,
+    /// Moving average of the seconds one item costs.
     cost: f64,
+    /// When the current [`WINDOW`] began, and the groups published or removed in it.
+    window_start: f64,
+    touched: usize,
 }
 
 impl Default for Budget {
     fn default() -> Self {
         Self {
-            groups: 0,
+            items: 0,
             cost: INITIAL_COST,
+            window_start: f64::NEG_INFINITY,
+            touched: 0,
         }
     }
 }
 
 impl Budget {
-    /// Tells the budget how many groups the coming sweep has to cover.
-    pub fn set_groups(&mut self, groups: usize) {
-        self.groups = groups;
+    /// Tells the budget how much the coming sweep has to read.
+    pub fn set_items(&mut self, items: usize) {
+        self.items = items;
     }
 
-    /// Feeds back what `groups` groups cost together.
-    pub fn record(&mut self, groups: usize, seconds: f64) {
-        // `os.clock` can wrap around or jump back; such a sample says nothing.
-        if groups == 0 || !seconds.is_finite() || seconds < 0.0 {
+    /// Notes the time at the start of a tick, in seconds of a real-time clock.
+    pub fn start_tick(&mut self, clock: f64) {
+        // Not `clock - start >= WINDOW` alone: the clock can wrap around.
+        if !(0.0..WINDOW).contains(&(clock - self.window_start)) {
+            self.window_start = clock;
+            self.touched = 0;
+        }
+    }
+
+    /// How many more groups may be published or removed now.
+    pub fn room(&self) -> usize {
+        MAX_PER_TICK.saturating_sub(self.touched)
+    }
+
+    /// Takes note of groups that were published or removed.
+    pub fn touch(&mut self, groups: usize) {
+        self.touched += groups;
+    }
+
+    /// Feeds back what reading `items` cost together.
+    pub fn record(&mut self, items: usize, seconds: f64) {
+        // The clock can wrap around or jump back; such a sample says nothing.
+        if items == 0 || !seconds.is_finite() || seconds < 0.0 {
             return;
         }
-        let sample = seconds / groups as f64;
+        let sample = seconds / items as f64;
         self.cost += SMOOTHING * (sample - self.cost);
     }
 
-    /// How many groups to read in the next tick: enough to finish the sweep in
-    /// time, but no more than fit the time budget, and always at least one so
-    /// that a sweep ends however slow the engine is.
+    /// How much to read in this tick: enough to finish the sweep in time, but no
+    /// more than fits the time budget. At least one, so that a sweep ends however
+    /// slow the engine is, unless there is no room to publish it.
     pub fn slice(&self) -> usize {
-        let needed = self.groups.div_ceil(TICKS_PER_SWEEP);
+        let needed = self.items.div_ceil(TICKS_PER_SWEEP);
         // Saturates, so a cost of 0 means "as many as you like".
         let affordable = (TARGET / self.cost) as usize;
-        needed.min(affordable).clamp(1, MAX_PER_TICK)
+        needed.min(affordable).max(1).min(self.room())
     }
 }
 
@@ -71,7 +101,7 @@ mod tests {
 
     fn settled(groups: usize, cost: f64) -> Budget {
         let mut budget = Budget::default();
-        budget.set_groups(groups);
+        budget.set_items(groups);
         for _ in 0..200 {
             budget.record(10, 10.0 * cost);
         }
@@ -102,7 +132,7 @@ mod tests {
     #[test]
     fn starts_carefully() {
         let mut budget = Budget::default();
-        budget.set_groups(5_000);
+        budget.set_items(5_000);
         assert!((19..=20).contains(&budget.slice()));
     }
 
@@ -110,12 +140,30 @@ mod tests {
     fn a_millisecond_clock_averages_out() {
         // 10 groups of 50 µs each read as 0 ms or 1 ms, half the time each.
         let mut budget = Budget::default();
-        budget.set_groups(5_000);
+        budget.set_items(5_000);
         for i in 0..1_000 {
             budget.record(10, f64::from(i % 2) * 0.001);
         }
         let slice = budget.slice();
         assert!((35..=45).contains(&slice), "{slice}");
+    }
+
+    #[test]
+    fn the_burst_limit_holds_in_real_time() {
+        let mut budget = settled(5_000, 0.0);
+        budget.start_tick(10.0);
+        budget.touch(60);
+        assert_eq!(budget.slice(), 4);
+        budget.touch(4);
+        // Ticks that follow at once share the window; the next ordinary one
+        // does not, nor does one after the clock wrapped around.
+        budget.start_tick(10.01);
+        assert_eq!(budget.slice(), 0);
+        budget.start_tick(10.1);
+        assert_eq!(budget.slice(), MAX_PER_TICK);
+        budget.touch(MAX_PER_TICK);
+        budget.start_tick(-3.0);
+        assert_eq!(budget.slice(), MAX_PER_TICK);
     }
 
     #[test]

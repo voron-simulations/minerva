@@ -33,14 +33,17 @@ pub enum Step {
     SetTask(Node),
     /// Takes effect at once and leaves the task alone.
     SetCommand(Node),
+    /// Leaves the group without a task.
+    ResetTask,
 }
 
 impl Step {
     /// The controller's method and its argument.
-    pub fn call(&self) -> (&'static str, &Node) {
+    pub fn call(&self) -> (&'static str, Option<&Node>) {
         match self {
-            Step::SetTask(task) => ("setTask", task),
-            Step::SetCommand(command) => ("setCommand", command),
+            Step::SetTask(task) => ("setTask", Some(task)),
+            Step::SetCommand(command) => ("setCommand", Some(command)),
+            Step::ResetTask => ("resetTask", None),
         }
     }
 }
@@ -103,8 +106,9 @@ pub fn ship_stop(at: Planar) -> Vec<Step> {
 }
 
 /// Ends in an orbit: DCS sends an aircraft that runs out of route home.
-/// `airborne` says whether the group is flying already.
-pub fn air_route(aircraft: Aircraft, airborne: bool, from: AirPoint, to: &[AirPoint]) -> Vec<Step> {
+/// Only for a group in flight, which `airborne` tells DCS; one on the ground would
+/// need a route that starts with a takeoff.
+pub fn air_route(aircraft: Aircraft, from: AirPoint, to: &[AirPoint]) -> Vec<Step> {
     let last = to.len();
     let points = std::iter::once(&from)
         .chain(to)
@@ -121,12 +125,17 @@ pub fn air_route(aircraft: Aircraft, airborne: bool, from: AirPoint, to: &[AirPo
             Node::Table(fields)
         })
         .collect();
-    vec![Step::SetTask(mission(airborne, points))]
+    vec![Step::SetTask(mission(true, points))]
 }
 
 /// Circles around where the aircraft is: a plane cannot stand still.
 pub fn air_stop(aircraft: Aircraft, at: AirPoint) -> Vec<Step> {
     vec![Step::SetTask(orbit(aircraft, at))]
+}
+
+/// For an aircraft on the ground, which an orbit might make take off.
+pub fn parked_stop() -> Vec<Step> {
+    vec![Step::ResetTask]
 }
 
 fn task(id: &'static str, params: Node) -> Node {
@@ -290,7 +299,7 @@ mod tests {
             (Aircraft::Plane, PLANE_SPEED),
             (Aircraft::Helicopter, HELICOPTER_SPEED),
         ] {
-            let steps = air_route(aircraft, true, from, &[to]);
+            let steps = air_route(aircraft, from, &[to]);
             let mission = only_task(&steps);
             assert_eq!(get(mission, "params.airborne"), Some(&Node::Bool(true)));
             let points = "params.route.points";
@@ -340,5 +349,6 @@ mod tests {
     fn steps_name_the_controller_method() {
         let methods: Vec<_> = ground_stop().iter().map(|step| step.call().0).collect();
         assert_eq!(methods, ["setTask", "setCommand"]);
+        assert_eq!(parked_stop()[0].call(), ("resetTask", None));
     }
 }

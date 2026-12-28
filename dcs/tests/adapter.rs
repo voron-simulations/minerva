@@ -144,7 +144,7 @@ fn calls(sim: &Sim) -> Vec<String> {
         r#"
         local calls = {}
         for i, call in ipairs(mock.calls) do
-            calls[i] = call.method .. " " .. call.argument.id
+            calls[i] = call.method .. " " .. tostring(call.argument.id)
         end
         mock.calls = {}
         return calls
@@ -376,6 +376,113 @@ async fn a_group_that_cannot_be_read_does_not_disturb_the_others() {
     assert!(!response.reason.contains("outcome unknown"));
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_value_that_makes_no_sense_only_affects_its_group() {
+    let (sim, client) = start(&scenario(&format!(
+        r#"for i = 1, 30 do mock.add_group{{ name = "Group " .. i, category = {GROUND} }} end"#
+    )))
+    .await;
+    sim.exec(
+        "mock.group('Group 1').units[1].fuel = 'plenty'
+        for i = 1, 30 do mock.group('Group ' .. i).units[1].position.x = 777 end",
+    );
+    sim.run_unchecked(5.0);
+    for group in client.groups().await {
+        let expected = if group.id == "Group 1" { 0.0 } else { 777.0 };
+        assert_eq!(position(&group).y, expected, "{}", group.id);
+    }
+    let errors = sim.errors();
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(errors[0].contains("Group 1"), "{errors:?}");
+    assert!(errors[0].contains("fuel"), "{errors:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_airbase_that_cannot_be_read_does_not_keep_the_server_down() {
+    let sim = Sim::new(
+        &adapter(),
+        &any_port(),
+        &scenario(
+            r#"
+            mock.add_airbase{ name = "Broken", category = 0, coalition = 1, x = 0, y = 0, z = 0,
+                unreadable = true }
+            mock.add_airbase{ name = "Odd", category = "large", coalition = 1, x = 0, y = 0, z = 0 }
+            mock.add_airbase{ name = "Kobuleti", category = 0, coalition = 1, x = 0, y = 0, z = 0 }
+            "#,
+        ),
+    );
+    // Past the first refresh, which must not stumble over them either.
+    sim.run_unchecked(15.0);
+    let client = Client::connect(&sim).await;
+    let names: Vec<_> = client.locations().await.into_iter().map(|l| l.id).collect();
+    assert_eq!(names, ["Batumi", "Kobuleti"]);
+    let errors = sim.errors();
+    assert_eq!(errors.len(), 2, "{errors:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reading_slows_down_when_it_is_expensive() {
+    let groups = scenario(&format!(
+        r#"for i = 1, 300 do mock.add_group{{ name = "Group " .. i, category = {GROUND} }} end"#
+    ));
+    let (sim, client) = start(&groups).await;
+    // How long it takes until a change to every group is visible.
+    let mut round = 0.0;
+    let mut sweep = async |read_cost: f64| {
+        round += 1.0;
+        sim.exec(&format!(
+            "mock.read_cost = {read_cost}
+            for i = 1, 300 do mock.group('Group ' .. i).units[1].position.x = {round} end"
+        ));
+        let mut ticks = 0;
+        while client.groups().await.iter().any(|g| position(g).y != round) {
+            sim.run(0.1);
+            ticks += 1;
+        }
+        ticks
+    };
+    let cheap = sweep(0.0).await;
+    assert!(cheap <= 35, "{cheap} ticks");
+    // At 1 ms per group, two of them use up a tick's 2 ms.
+    sweep(0.001).await;
+    let expensive = sweep(0.001).await;
+    assert!(expensive >= 100, "{expensive} ticks");
+}
+
+/// A stall, after which mission time has moved on without any ticks.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_jump_in_time_does_not_cause_a_burst_of_ticks() {
+    let (sim, client) = start(&scenario(&format!(
+        r#"mock.add_group{{ name = "Tanks", category = {GROUND} }}"#
+    )))
+    .await;
+    let before: usize = sim.eval("return mock.timer_runs");
+    sim.jump(60.0);
+    assert_eq!(sim.eval::<usize>("return mock.timer_runs"), before + 1);
+    sim.run(3.0);
+    client.succeed(&sim, stop("Tanks")).await;
+}
+
+/// With the simulation running much faster than real time, a limit per tick
+/// would not protect subscribers.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_burst_limit_holds_however_fast_the_simulation_runs() {
+    let sim = Sim::new(
+        &adapter(),
+        &any_port(),
+        &scenario(&format!(
+            r#"mock.speed = 0
+            for i = 1, 700 do mock.add_group{{ name = "Group " .. i, category = {GROUND} }} end"#
+        )),
+    );
+    sim.run(20.0);
+    let client = Client::connect(&sim).await;
+    assert_eq!(client.groups().await.len(), 64);
+    sim.exec("mock.speed = 1");
+    sim.run(5.0);
+    assert_eq!(client.groups().await.len(), 700);
+}
+
 /// Lets a subscriber keep up while many groups appear and vanish at once, and
 /// checks that no tick sends more than it may.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -478,22 +585,20 @@ async fn aircraft_get_altitudes_and_orbit_at_the_end() {
         mock.ground = 1000
         mock.add_group{{ name = "Eagle", category = {AIRPLANE}, y = 5000 }}
         mock.add_group{{ name = "Huey", category = {HELICOPTER}, y = 1100 }}
-        mock.add_group{{ name = "Parked", category = {HELICOPTER}, y = 1000, in_air = false }}
         "#
     )))
     .await;
     let last = ".params.route.points[2]";
     let orbit = format!("{last}.task.params.tasks[1]");
-    for (group, z, altitude, airborne) in [
-        ("Eagle", None, 5000.0, true),
-        ("Eagle", Some(2500.0), 2500.0, true),
-        ("Huey", None, 1300.0, true),
-        ("Parked", None, 1300.0, false),
+    for (group, z, altitude) in [
+        ("Eagle", None, 5000.0),
+        ("Eagle", Some(2500.0), 2500.0),
+        ("Huey", None, 1300.0),
     ] {
         client
             .succeed(&sim, move_to(group, target(20_000.0, 30_000.0, z)))
             .await;
-        assert_eq!(last_task::<bool>(&sim, ".params.airborne"), airborne);
+        assert!(last_task::<bool>(&sim, ".params.airborne"));
         assert_eq!(last_task::<f64>(&sim, &format!("{last}.alt")), altitude);
         assert_eq!(last_task::<String>(&sim, &format!("{orbit}.id")), "Orbit");
         assert_eq!(
@@ -514,10 +619,79 @@ async fn aircraft_get_altitudes_and_orbit_at_the_end() {
         client.succeed(&sim, stop(group)).await;
         assert_eq!(calls(&sim), ["setTask Orbit"]);
     }
-    client.refused(&sim, stop("Parked"), "on the ground").await;
-    assert!(calls(&sim).is_empty());
     sim.run(2.0);
     assert!(!client.group("Eagle").await.has_task);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn aircraft_on_the_ground_can_only_be_stopped() {
+    let (sim, client) = start(&scenario(&format!(
+        r#"mock.add_group{{ name = "Huey", category = {HELICOPTER} }}"#
+    )))
+    .await;
+    let there = vec![target(5_000.0, 0.0, None), target(0.0, 0.0, None)];
+    let patrol = patrol("Huey", there, true);
+    client.succeed(&sim, patrol.clone()).await;
+    calls(&sim);
+
+    // It lands on the way, which does not end its patrol...
+    sim.exec("mock.group('Huey').units[1].in_air = false");
+    sim.run(2.0);
+    assert!(client.group("Huey").await.has_task);
+    client.refused(&sim, patrol, "on the ground").await;
+    assert!(calls(&sim).is_empty());
+
+    // ...but a Stop does, for good.
+    client.succeed(&sim, stop("Huey")).await;
+    assert_eq!(calls(&sim), ["resetTask nil"]);
+    sim.run(300.0);
+    assert!(!client.group("Huey").await.has_task);
+    assert!(calls(&sim).is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_patrol_that_is_too_long_harms_nobody_else() {
+    let (sim, client) = start(&scenario(&format!(
+        r#"mock.add_group{{ name = "Alpha", category = {GROUND} }}
+        mock.add_group{{ name = "Bravo", category = {GROUND} }}"#
+    )))
+    .await;
+    let waypoints = |count: u32| -> Vec<_> {
+        (1..=count)
+            .map(|i| target(f64::from(i) * 200.0, 0.0, None))
+            .collect()
+    };
+    // Both are waiting when the next tick comes.
+    let long = client.start(patrol("Alpha", waypoints(20_000), false));
+    let other = client.start(stop("Bravo"));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    sim.run(0.1);
+    let long = expect(long.await);
+    assert_eq!(long.result(), CommandResult::Failure);
+    assert_eq!(
+        long.reason,
+        "20000 waypoints are too many, at most 100 are possible"
+    );
+    assert_eq!(expect(other.await).result(), CommandResult::Success);
+
+    client
+        .succeed(&sim, patrol("Alpha", waypoints(100), false))
+        .await;
+    sim.run(3.0);
+    assert_eq!(client.group("Alpha").await.waypoints.len(), 100);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_loop_too_small_for_the_group_is_refused() {
+    let (sim, client) = start(&scenario(&format!(
+        r#"mock.add_group{{ name = "Eagle", category = {AIRPLANE} }}"#
+    )))
+    .await;
+    let points = vec![target(0.0, 0.0, None), target(1_400.0, 0.0, None)];
+    client
+        .refused(&sim, patrol("Eagle", points, true), "3000 m apart")
+        .await;
+    assert!(calls(&sim).is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -603,7 +777,7 @@ async fn refuses_what_cannot_be_carried_out() {
         .refused(&sim, move_to("Nobody", there), "unknown group")
         .await;
     client
-        .refused(&sim, move_to("Player", there), "a player controls")
+        .refused(&sim, move_to("Player", there), "a player is in the group")
         .await;
     client.refused(&sim, stop("Express"), "trains").await;
     let attack = Command::SearchAndDestroy(SearchAndDestroyCommand {
@@ -671,6 +845,29 @@ async fn an_order_reported_as_timed_out_is_never_carried_out() {
     assert_eq!(expect(sent.await).reason, "timeout: outcome unknown");
 
     client.succeed(&sim, stop("Tanks")).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_order_that_expires_behind_another_is_not_carried_out() {
+    let adapter = Arc::new(Adapter::new(Duration::from_millis(1_500)));
+    let groups = scenario(&format!(
+        r#"mock.add_group{{ name = "Slow", category = {GROUND} }}
+        mock.add_group{{ name = "Tanks", category = {GROUND} }}"#
+    ));
+    let (sim, client) = start_with(&adapter, &any_port(), &groups).await;
+    // Both are picked up in time, but the first takes until the second is stale,
+    // and is itself no longer in time once it is planned.
+    sim.exec("mock.height_cost = 0.7");
+    let slow = client.start(move_to("Slow", target(1_000.0, 0.0, None)));
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let behind = client.start(stop("Tanks"));
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    sim.run(0.1);
+    for sent in [slow, behind] {
+        let response = expect(sent.await);
+        assert_eq!(response.reason, "the order expired before its turn came");
+    }
+    assert!(calls(&sim).is_empty());
 }
 
 // --- lifecycle ----------------------------------------------------------------
