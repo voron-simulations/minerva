@@ -122,11 +122,16 @@ private _waypoints = [];
     if ((_x select 1) > 0) then {
         // waypointType already returns a plain string; str() would add a
         // second layer of quoting that never matches convert.rs's route_step.
+        private _type = switch (waypointName _x) do {
+            case STOP_WAYPOINT_NAME: {"STOP"};
+            case VIA_WAYPOINT_NAME: {"VIA"};
+            default {waypointType _x};
+        };
         // waypointPosition is always AGL regardless of how the waypoint was
         // placed; convert to ASL to match the protocol's positions (and
-        // fnc_executeCommand.sqf's addWaypoint, which expects ASL back).
+        // fnc_addRoute.sqf's addWaypoint, which expects ASL back).
         _waypoints pushBack [
-            [waypointType _x, "STOP"] select ((waypointName _x) isEqualTo STOP_WAYPOINT_NAME),
+            _type,
             [AGLToASL (waypointPosition _x), QUANT_POS_PER_M] call _fnc_quantizeVec
         ];
     };

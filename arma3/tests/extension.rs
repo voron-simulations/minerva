@@ -401,6 +401,14 @@ async fn group_upsert_reports_only_orders_still_to_carry_out() {
         ("false", "3", route, false, vec![]),
         ("true", "3", route, true, vec![]),
         ("false", "1", r#"[["STOP",[7,8,9]]]"#, false, vec![]),
+        // A Move whose leg was split.
+        (
+            "false",
+            "2",
+            r#"[["VIA",[1,2,3]],["VIA",[2,2,3]],["MOVE",[4,5,6]]]"#,
+            true,
+            vec![4.0],
+        ),
     ];
     for (supporting, current, waypoints, has_task, reported) in cases {
         let mut args = group_upsert_args("g1", "WEST", "[]");
@@ -423,6 +431,47 @@ async fn group_upsert_reports_only_orders_still_to_carry_out() {
             "supporting {supporting}, current {current}, {waypoints}"
         );
     }
+}
+
+/// The literals `fnc_addRoute.sqf` sends, and the text it feeds to
+/// `parseSimpleArray`. The server is not started: this needs none.
+#[test]
+fn route_split_answers_with_an_sqf_array() {
+    let extension = init().testing();
+    let split = |stops: &str, repeats: &str| {
+        let args = ["[1000,1000.5]", stops, repeats].map(str::to_string);
+        extension.call("route:split", Some(args.to_vec()))
+    };
+    for (stops, repeats, expected) in [
+        ("[[1300,1000.5]]", "false", "[[]]"),
+        // The last leg is the way back from the second stop to the first.
+        (
+            "[[2000,1000.5],[2000,2200.5]]",
+            "true",
+            "[[[1500,1000.5]],[[2000,1400.5],[2000,1800.5]],[[2000,1800.5],[2000,1400.5]]]",
+        ),
+    ] {
+        assert_eq!(split(stops, repeats), (expected.to_string(), 0), "{stops}");
+    }
+}
+
+/// Arma hands the extension a buffer of about 10 kB for the answer, and an
+/// answer that does not fit is an error.
+#[test]
+fn route_split_answer_fits_the_buffer_for_the_longest_split() {
+    let extension = init().testing();
+    let args = ["[30000.1,30000.1]", "[[0.1,0.1],[30000.1,30000.1]]", "true"];
+    let (answer, code) = extension.call("route:split", Some(args.map(str::to_string).to_vec()));
+    assert_eq!(code, 0);
+    assert!(answer.len() < 5000, "{}", answer.len());
+}
+
+#[test]
+fn route_split_rejects_a_malformed_route() {
+    let extension = init().testing();
+    let args = ["[1,2]", "[[1]]", "false"].map(str::to_string);
+    let (_, code) = extension.call("route:split", Some(args.to_vec()));
+    assert_ne!(code, 0);
 }
 
 /// The addon removes a group whose last member died and upserts it again if it

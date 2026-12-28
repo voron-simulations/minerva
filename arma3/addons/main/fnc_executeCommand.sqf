@@ -57,61 +57,36 @@ if (GVAR(diagnostics)) then {
 
 switch (_type) do {
     case "move": {
-        _extra params ["_x", "_y", "_zArr"];
-        private _target = [_x, _y, _zArr] call _fnc_target;
-        _target params ["_pos", "_radius"];
+        private _target = _extra call _fnc_target;
         [_group] call FUNC(clearOrders);
-        (_group addWaypoint [_pos, _radius]) setWaypointType "MOVE";
-        [_group] call FUNC(startRoute);
+        [_group, [_target + ["MOVE"]]] call FUNC(addRoute);
         [_id, true] call _fnc_ack;
     };
     case "search_and_destroy": {
-        _extra params ["_x", "_y", "_zArr"];
-        private _target = [_x, _y, _zArr] call _fnc_target;
-        _target params ["_pos", "_radius"];
+        private _target = _extra call _fnc_target;
         [_group] call FUNC(clearOrders);
-        (_group addWaypoint [_pos, _radius]) setWaypointType "SAD";
-        [_group] call FUNC(startRoute);
+        [_group, [_target + ["SAD"]]] call FUNC(addRoute);
         [_id, true] call _fnc_ack;
     };
     case "patrol": {
         _extra params ["_loop"];
         private _coords = _extra select [1];
-        private _count = (count _coords) / 3;
+        private _stops = [];
+        for "_i" from 0 to (count _coords) - 1 step 3 do {
+            private _target = (_coords select [_i, 3]) call _fnc_target;
+            _stops pushBack (_target + ["MOVE"]);
+        };
         [_group] call FUNC(clearOrders);
-        private _firstPos = [];
-        private _firstRadius = 0;
-        for "_i" from 0 to (_count - 1) do {
-            (_coords select [_i * 3, 3]) params ["_x", "_y", "_zArr"];
-            private _target = [_x, _y, _zArr] call _fnc_target;
-            _target params ["_pos", "_radius"];
-            if (_i == 0) then { _firstPos = _pos; _firstRadius = _radius; };
-            (_group addWaypoint [_pos, _radius]) setWaypointType "MOVE";
-        };
-        if (_loop) then {
-            // CYCLE redirects the group to the *nearest* waypoint in the
-            // list; placed at the last point it would coincide with the
-            // final MOVE just added above, so "nearest" resolves to that
-            // same waypoint and the patrol degenerates into looping on just
-            // the last point. Placing it at the first point instead (with
-            // the same radius, so it lands on exactly the same spot) makes
-            // it resolve to waypoint 1, the first point (index 0 is the
-            // implicit start waypoint), so the whole route repeats.
-            (_group addWaypoint [_firstPos, _firstRadius]) setWaypointType "CYCLE";
-        };
-        [_group] call FUNC(startRoute);
+        [_group, _stops, _loop] call FUNC(addRoute);
         [_id, true] call _fnc_ack;
     };
     case "defend_zone": {
-        _extra params ["_x", "_y", "_zArr"];
-        private _target = [_x, _y, _zArr] call _fnc_target;
-        _target params ["_pos", "_radius"];
+        private _target = _extra call _fnc_target;
         [_group] call FUNC(clearOrders);
         // HOLD moves the group there and never completes, so it stays until
         // its next command. GUARD would let it leave to meet enemies reported
         // elsewhere, and SENTRY completes at the first enemy it sees.
-        (_group addWaypoint [_pos, _radius]) setWaypointType "HOLD";
-        [_group] call FUNC(startRoute);
+        [_group, [_target + ["HOLD"]]] call FUNC(addRoute);
         [_id, true] call _fnc_ack;
     };
     case "support": {
