@@ -15,11 +15,11 @@ use minerva_server::proto::simulation_service_client::SimulationServiceClient;
 use minerva_server::proto::subscribe_group_updates_response::Event as GroupEvent;
 use minerva_server::proto::unit_service_client::UnitServiceClient;
 use minerva_server::proto::{
-    CommandResult, CommandTarget, GetSimulationInfoRequest, GetUnitRequest, Group,
-    ListGroupsRequest, ListLocationsRequest, ListUnitsRequest, Location, MoveCommand,
+    CommandResult, CommandTarget, DefendZoneCommand, GetSimulationInfoRequest, GetUnitRequest,
+    Group, ListGroupsRequest, ListLocationsRequest, ListUnitsRequest, Location, MoveCommand,
     PatrolCommand, Position, SendCommandRequest, Side, SimulationInfo, SimulationStateUpdate,
-    SubscribeGroupUpdatesRequest, SubscribeGroupUpdatesResponse, SubscribeSimulationUpdatesRequest,
-    Unit, UnitState,
+    StopCommand, SubscribeGroupUpdatesRequest, SubscribeGroupUpdatesResponse,
+    SubscribeSimulationUpdatesRequest, SupportCommand, Unit, UnitState,
 };
 use minerva_server::{
     Command, CommandId, CommandKind, CommandSink, GroupId, ServerConfig, ServerHandle,
@@ -120,6 +120,8 @@ fn a_group(id: &str, side: Side) -> Group {
         has_task: false,
         waypoints: Vec::new(),
         units: Vec::new(),
+        name: String::new(),
+        player_controlled: false,
     }
 }
 
@@ -146,6 +148,34 @@ fn patrol_request(group_id: &str) -> SendCommandRequest {
                 z: None,
             }],
             r#loop: false,
+        })),
+    }
+}
+
+fn defend_request(group_id: &str, zone_id: &str) -> SendCommandRequest {
+    SendCommandRequest {
+        command: Some(CommandOneof::DefendZone(DefendZoneCommand {
+            group_id: group_id.to_string(),
+            zone_id: zone_id.to_string(),
+            position: None,
+        })),
+    }
+}
+
+fn support_request(supporter: &str, supported: &str) -> SendCommandRequest {
+    SendCommandRequest {
+        command: Some(CommandOneof::Support(SupportCommand {
+            supporter_group_id: supporter.to_string(),
+            supported_group_id: supported.to_string(),
+            support_type: "medical".to_string(),
+        })),
+    }
+}
+
+fn stop_request(group_id: &str) -> SendCommandRequest {
+    SendCommandRequest {
+        command: Some(CommandOneof::Stop(StopCommand {
+            group_id: group_id.to_string(),
         })),
     }
 }
@@ -475,6 +505,96 @@ async fn send_command_unknown_group_fails_without_dispatch() {
         rx.try_recv().is_err(),
         "unknown group must not be dispatched to the sink"
     );
+}
+
+/// A command the server refuses itself must carry its reason to the client and
+/// never reach the engine.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn send_command_with_an_unresolvable_reference_fails_without_dispatch() {
+    let (handle, mut rx) = spawn_server(Duration::from_secs(5));
+    handle.state().upsert_group(a_group("g1", Side::Blufor));
+
+    let mut commands = expect(CommandServiceClient::connect(endpoint(handle.local_addr())).await);
+    let cases = [
+        (defend_request("g1", "z9"), "unknown zone z9"),
+        (support_request("g1", "g9"), "unknown supported group g9"),
+        (stop_request("g9"), "unknown group g9"),
+    ];
+    for (request, reason) in cases {
+        let response = expect(commands.send_command(request).await).into_inner();
+        assert_eq!(response.result, CommandResult::Failure as i32);
+        assert_eq!(response.reason, reason);
+    }
+    assert!(rx.try_recv().is_err());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn send_command_defend_without_an_area_is_an_invalid_argument() {
+    let (handle, _rx) = spawn_server(Duration::from_secs(5));
+
+    let mut commands = expect(CommandServiceClient::connect(endpoint(handle.local_addr())).await);
+    match commands.send_command(defend_request("g1", "")).await {
+        Err(status) => assert_eq!(status.code(), tonic::Code::InvalidArgument),
+        Ok(response) => panic!("expected INVALID_ARGUMENT, got {response:?}"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn defend_support_and_stop_reach_the_sink_resolved() {
+    let (handle, mut rx) = spawn_server(Duration::from_secs(5));
+    handle.state().upsert_group(a_group("g1", Side::Blufor));
+    handle.state().upsert_group(a_group("g2", Side::Blufor));
+    handle.state().set_locations(vec![Location {
+        id: "z1".to_string(),
+        position: Some(Position {
+            x: 10.0,
+            y: 20.0,
+            z: 30.0,
+        }),
+        ..Default::default()
+    }]);
+
+    let commands = expect(CommandServiceClient::connect(endpoint(handle.local_addr())).await);
+    let cases = [
+        (
+            defend_request("g1", "z1"),
+            Command::DefendZone {
+                group_id: GroupId::from("g1"),
+                position: CommandTarget {
+                    x: 10.0,
+                    y: 20.0,
+                    z: None,
+                },
+            },
+        ),
+        (
+            support_request("g1", "g2"),
+            Command::Support {
+                supporter_group_id: GroupId::from("g1"),
+                supported_group_id: GroupId::from("g2"),
+                support_type: "medical".to_string(),
+            },
+        ),
+        (
+            stop_request("g1"),
+            Command::Stop {
+                group_id: GroupId::from("g1"),
+            },
+        ),
+    ];
+    for (request, expected) in cases {
+        let mut client = commands.clone();
+        let call = tokio::spawn(async move { client.send_command(request).await });
+        let (id, dispatched) = expect_some(rx.recv().await);
+        assert_eq!(dispatched, expected);
+        assert!(
+            handle
+                .dispatcher()
+                .complete(id, minerva_server::CommandOutcome::Success)
+        );
+        let response = expect(expect(call.await)).into_inner();
+        assert_eq!(response.result, CommandResult::Success as i32);
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

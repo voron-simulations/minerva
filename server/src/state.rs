@@ -407,6 +407,19 @@ impl StateCache {
         self.inner.read().joined_group(id)
     }
 
+    pub fn has_group(&self, id: &GroupId) -> bool {
+        self.inner.read().groups.contains_key(id)
+    }
+
+    pub fn get_location(&self, id: &str) -> Option<proto::Location> {
+        self.inner
+            .read()
+            .locations
+            .iter()
+            .find(|location| location.id == id)
+            .cloned()
+    }
+
     pub fn list_groups(&self, side: Option<proto::Side>) -> Vec<proto::Group> {
         let inner = self.inner.read();
         inner
@@ -530,6 +543,8 @@ mod tests {
             has_task: false,
             waypoints: Vec::new(),
             units: Vec::new(),
+            name: String::new(),
+            player_controlled: false,
         }
     }
 

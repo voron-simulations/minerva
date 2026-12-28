@@ -27,10 +27,15 @@ pub struct SearchAndDestroyCommand {
     #[prost(string, tag="2")]
     pub group_id: ::prost::alloc::string::String,
 }
+/// Move to an area, then hold and guard it. The area is `position` if present,
+/// otherwise the center of the location `zone_id` names; at least one of the
+/// two is required.
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct DefendZoneCommand {
     #[prost(string, tag="1")]
     pub group_id: ::prost::alloc::string::String,
+    /// Id of a `Location`. May be empty when `position` is present, and is not
+    /// looked up then.
     #[prost(string, tag="2")]
     pub zone_id: ::prost::alloc::string::String,
     /// specific position within the zone
@@ -47,6 +52,8 @@ pub struct PatrolCommand {
     #[prost(bool, tag="3")]
     pub r#loop: bool,
 }
+/// Move to another group and keep following it until the supporter gets another
+/// command or either group is gone.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct SupportCommand {
     #[prost(string, tag="1")]
@@ -57,9 +64,16 @@ pub struct SupportCommand {
     #[prost(string, tag="3")]
     pub support_type: ::prost::alloc::string::String,
 }
+/// Halt the group where it is and drop all its outstanding orders, including a
+/// running Support.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct StopCommand {
+    #[prost(string, tag="1")]
+    pub group_id: ::prost::alloc::string::String,
+}
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct SendCommandRequest {
-    #[prost(oneof="send_command_request::Command", tags="1, 2, 3, 4, 5")]
+    #[prost(oneof="send_command_request::Command", tags="1, 2, 3, 4, 5, 6")]
     pub command: ::core::option::Option<send_command_request::Command>,
 }
 /// Nested message and enum types in `SendCommandRequest`.
@@ -76,6 +90,8 @@ pub mod send_command_request {
         Patrol(super::PatrolCommand),
         #[prost(message, tag="5")]
         Support(super::SupportCommand),
+        #[prost(message, tag="6")]
+        Stop(super::StopCommand),
     }
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
@@ -98,6 +114,7 @@ pub enum CommandKind {
     DefendZone = 3,
     Patrol = 4,
     Support = 5,
+    Stop = 6,
 }
 impl CommandKind {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -112,6 +129,7 @@ impl CommandKind {
             Self::DefendZone => "COMMAND_KIND_DEFEND_ZONE",
             Self::Patrol => "COMMAND_KIND_PATROL",
             Self::Support => "COMMAND_KIND_SUPPORT",
+            Self::Stop => "COMMAND_KIND_STOP",
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
@@ -123,6 +141,7 @@ impl CommandKind {
             "COMMAND_KIND_DEFEND_ZONE" => Some(Self::DefendZone),
             "COMMAND_KIND_PATROL" => Some(Self::Patrol),
             "COMMAND_KIND_SUPPORT" => Some(Self::Support),
+            "COMMAND_KIND_STOP" => Some(Self::Stop),
             _ => None,
         }
     }
@@ -399,6 +418,16 @@ pub struct Group {
     /// always carries the complete set, not a delta.
     #[prost(message, repeated, tag="6")]
     pub units: ::prost::alloc::vec::Vec<Unit>,
+    /// Human-readable name or callsign, for display only: it may be empty (the
+    /// engine has none), may change, and need not be unique. `id` identifies.
+    #[prost(string, tag="7")]
+    pub name: ::prost::alloc::string::String,
+    /// Whether a human player leads the group. Orders are then only advice to
+    /// that player, so a client should warn that a command may not be carried
+    /// out even if it is acknowledged. False also when the server predates the
+    /// field.
+    #[prost(bool, tag="8")]
+    pub player_controlled: bool,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct ListGroupsRequest {

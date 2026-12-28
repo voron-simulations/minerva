@@ -67,6 +67,27 @@ updates, and a server may represent several simulation entities as a single
 unit (e.g. a vehicle and its crew). `UnitService.ListUnits`/`GetUnit` read the
 same underlying state and never disagree with a group's embedded `units`.
 
+## Group name and player control
+
+`Group.name` is the group's human-readable name or callsign, for display only.
+It is empty when the engine has none, may change between updates, and need not
+be unique; only `id` identifies a group.
+
+`Group.player_controlled` is true when a human player leads the group. Commands
+for it are still dispatched and can be acknowledged, but the engine cannot make
+a person carry them out, so a client should warn before sending one. It says
+nothing about players who are ordinary members of an AI-led group. False means
+AI-led, or a server that does not report the field.
+
+## Locations
+
+`Location.id` identifies a named place within the current world and is what
+`DefendZoneCommand.zone_id` refers to. `position` is its center. `name` may be
+empty. `capabilities` lists only what the server knows, so a missing capability
+does not mean the place lacks it, and `owner` is `SIDE_UNSPECIFIED` when the
+server has no source for ownership. Such a location matches no `side` filter
+other than an omitted one.
+
 ## Commands
 
 `SendCommandRequest` selects one command. The server returns
@@ -74,11 +95,27 @@ same underlying state and never disagree with a group's embedded `units`.
 command may return `COMMAND_RESULT_FAILURE` with a reason, including for one
 targeting an unknown group.
 
+A command replaces the orders the group had. Some have rules of their own:
+
+- `DefendZoneCommand` sends the group to an area to hold and guard it. The area
+  is `position` when present; `zone_id` is then ignored, and may be empty or
+  unknown. Without a `position` it is the center of the location `zone_id`
+  names, at the surface. An unknown zone, or one without a position, returns
+  `COMMAND_RESULT_FAILURE`. A command with neither field set is malformed and
+  returns `INVALID_ARGUMENT`.
+- `SupportCommand` makes the supporter move to the supported group and keep
+  following it until the supporter gets another command or either group is
+  gone. An unknown supported group returns `COMMAND_RESULT_FAILURE`; a group
+  told to support itself returns `INVALID_ARGUMENT`. `support_type` is required,
+  but what a server does with it is up to that server.
+- `StopCommand` halts the group where it is and drops all its outstanding
+  orders, including a running Support.
+
 `SimulationInfo.supported_commands` lists the `CommandKind`s the server will
 dispatch to the engine, so a client offers only commands that can succeed. It
 is exactly that set: a well-formed command of any other kind (one that passes
 the `INVALID_ARGUMENT` checks above) returns `COMMAND_RESULT_FAILURE` with the
-reason `not supported` and never reaches the engine, whichever group it names. An empty list means the server supports no
+reason `not supported` and never reaches the engine, whichever group or zone it names. An empty list means the server supports no
 commands, though a server that predates the field also sends an empty list and
 cannot be told apart from one. The list is sorted by enum value without
 repeats and does not change while the server runs. Like the rest of

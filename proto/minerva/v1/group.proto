@@ -24,6 +24,14 @@ message Group {
   // group's `id`. An `upserted` group (see `SubscribeGroupUpdatesResponse`)
   // always carries the complete set, not a delta.
   repeated Unit units = 6;
+  // Human-readable name or callsign, for display only: it may be empty (the
+  // engine has none), may change, and need not be unique. `id` identifies.
+  string name = 7;
+  // Whether a human player leads the group. Orders are then only advice to
+  // that player, so a client should warn that a command may not be carried
+  // out even if it is acknowledged. False also when the server predates the
+  // field.
+  bool player_controlled = 8;
 }
 
 message ListGroupsRequest {

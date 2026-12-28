@@ -274,6 +274,7 @@ fn cmd_group_upsert(
                 has_task,
                 waypoints,
                 units: Vec::new(),
+                ..Default::default()
             },
             units,
         );

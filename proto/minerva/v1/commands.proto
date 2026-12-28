@@ -24,8 +24,13 @@ message SearchAndDestroyCommand {
   string group_id = 2;
 }
 
+// Move to an area, then hold and guard it. The area is `position` if present,
+// otherwise the center of the location `zone_id` names; at least one of the
+// two is required.
 message DefendZoneCommand {
   string group_id = 1;
+  // Id of a `Location`. May be empty when `position` is present, and is not
+  // looked up then.
   string zone_id = 2;
   optional CommandTarget position = 3; // specific position within the zone
 }
@@ -36,10 +41,18 @@ message PatrolCommand {
   bool loop = 3; // whether to loop through waypoints
 }
 
+// Move to another group and keep following it until the supporter gets another
+// command or either group is gone.
 message SupportCommand {
   string supporter_group_id = 1;
   string supported_group_id = 2;
   string support_type = 3; // "resupply", "medical", "repair", etc.
+}
+
+// Halt the group where it is and drop all its outstanding orders, including a
+// running Support.
+message StopCommand {
+  string group_id = 1;
 }
 
 // The kinds of command a server can execute, one per `SendCommandRequest`
@@ -53,6 +66,7 @@ enum CommandKind {
   COMMAND_KIND_DEFEND_ZONE = 3;
   COMMAND_KIND_PATROL = 4;
   COMMAND_KIND_SUPPORT = 5;
+  COMMAND_KIND_STOP = 6;
 }
 
 enum CommandResult {
@@ -68,6 +82,7 @@ message SendCommandRequest {
     DefendZoneCommand defend_zone = 3;
     PatrolCommand patrol = 4;
     SupportCommand support = 5;
+    StopCommand stop = 6;
   }
 }
 

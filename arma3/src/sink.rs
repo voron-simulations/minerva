@@ -7,7 +7,7 @@ use minerva_server::{Command, CommandId, CommandKind, CommandSink};
 /// picked up on the SQF side by `fnc_onCallback`/`fnc_executeCommand`. The
 /// callback data is `[id, type, groupId, ...]`, `id` as a decimal string (to
 /// round-trip exactly through `command:ack` regardless of magnitude), `type`
-/// one of "move"/"search_and_destroy"/"defend_zone"/"patrol"/"support".
+/// one of "move"/"search_and_destroy"/"defend_zone"/"patrol"/"support"/"stop".
 pub struct ArmaCommandSink {
     context: Context,
 }
@@ -48,16 +48,8 @@ impl CommandSink for ArmaCommandSink {
                 group_id,
                 command_target_values(position),
             ),
-            Command::DefendZone {
-                group_id,
-                zone_id,
-                position,
-            } => {
-                let mut extra = vec![Value::String(zone_id.clone())];
-                if let Some(position) = position {
-                    extra.extend(command_target_values(position));
-                }
-                ("defend_zone", group_id, extra)
+            Command::DefendZone { group_id, position } => {
+                ("defend_zone", group_id, command_target_values(position))
             }
             Command::Patrol {
                 group_id,
@@ -80,6 +72,7 @@ impl CommandSink for ArmaCommandSink {
                     Value::String(support_type.clone()),
                 ],
             ),
+            Command::Stop { group_id } => ("stop", group_id, Vec::new()),
         };
 
         let mut payload = vec![

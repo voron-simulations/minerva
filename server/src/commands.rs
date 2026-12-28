@@ -9,6 +9,7 @@ use tonic::Status;
 
 use crate::ids::{CommandId, CommandIdAllocator, GroupId};
 use crate::proto;
+use crate::state::StateCache;
 
 /// The kind of a [`Command`], and so the unit in which a [`CommandSink`] claims
 /// what it can execute.
@@ -23,6 +24,7 @@ pub enum CommandKind {
     DefendZone,
     Patrol,
     Support,
+    Stop,
 }
 
 impl CommandKind {
@@ -33,6 +35,7 @@ impl CommandKind {
         CommandKind::DefendZone,
         CommandKind::Patrol,
         CommandKind::Support,
+        CommandKind::Stop,
     ];
 }
 
@@ -44,6 +47,7 @@ impl From<CommandKind> for proto::CommandKind {
             CommandKind::DefendZone => proto::CommandKind::DefendZone,
             CommandKind::Patrol => proto::CommandKind::Patrol,
             CommandKind::Support => proto::CommandKind::Support,
+            CommandKind::Stop => proto::CommandKind::Stop,
         }
     }
 }
@@ -51,9 +55,9 @@ impl From<CommandKind> for proto::CommandKind {
 /// Reason reported for a command whose kind the sink did not claim.
 pub(crate) const NOT_SUPPORTED: &str = "not supported";
 
-/// Domain form of [`proto::SendCommandRequest`], validated at the service
-/// boundary so the rest of the crate never has to handle a missing oneof
-/// or a missing required field.
+/// A command as an engine receives it: validated, and with every reference the
+/// [`StateCache`] can resolve already resolved, so a [`CommandSink`] never has
+/// to handle a missing field or look up a location.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Command {
     Move {
@@ -64,10 +68,11 @@ pub enum Command {
         group_id: GroupId,
         position: proto::CommandTarget,
     },
+    /// Carries only where to defend: a request naming a zone instead has it
+    /// replaced by the zone's center before it becomes a [`Command`].
     DefendZone {
         group_id: GroupId,
-        zone_id: String,
-        position: Option<proto::CommandTarget>,
+        position: proto::CommandTarget,
     },
     Patrol {
         group_id: GroupId,
@@ -78,6 +83,9 @@ pub enum Command {
         supporter_group_id: GroupId,
         supported_group_id: GroupId,
         support_type: String,
+    },
+    Stop {
+        group_id: GroupId,
     },
 }
 
@@ -90,7 +98,8 @@ impl Command {
             Command::Move { group_id, .. }
             | Command::SearchAndDestroy { group_id, .. }
             | Command::DefendZone { group_id, .. }
-            | Command::Patrol { group_id, .. } => group_id,
+            | Command::Patrol { group_id, .. }
+            | Command::Stop { group_id } => group_id,
             Command::Support {
                 supporter_group_id, ..
             } => supporter_group_id,
@@ -104,10 +113,69 @@ impl Command {
             Command::DefendZone { .. } => CommandKind::DefendZone,
             Command::Patrol { .. } => CommandKind::Patrol,
             Command::Support { .. } => CommandKind::Support,
+            Command::Stop { .. } => CommandKind::Stop,
+        }
+    }
+}
+
+/// A well-formed [`proto::SendCommandRequest`] whose references have not been
+/// checked against the cache yet. Separate from [`Command`] so that an
+/// unresolved zone cannot be dispatched to an engine.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum CommandRequest {
+    Complete(Command),
+    DefendNamedZone { group_id: GroupId, zone_id: String },
+}
+
+impl CommandRequest {
+    pub(crate) fn kind(&self) -> CommandKind {
+        match self {
+            CommandRequest::Complete(command) => command.kind(),
+            CommandRequest::DefendNamedZone { .. } => CommandKind::DefendZone,
         }
     }
 
-    pub fn from_proto(request: proto::SendCommandRequest) -> Result<Self, Status> {
+    /// Checks the groups and zone the request names against `state`. `Err` is
+    /// the reason to report: failing here spares the engine a command it has
+    /// nothing to act on, and every adapter the lookups.
+    pub(crate) fn resolve(self, state: &StateCache) -> Result<Command, String> {
+        let require_group = |label: &str, id: &GroupId| match state.has_group(id) {
+            true => Ok(()),
+            false => Err(format!("unknown {label} {id}")),
+        };
+        match self {
+            CommandRequest::Complete(command) => {
+                require_group("group", command.group_id())?;
+                if let Command::Support {
+                    supported_group_id, ..
+                } = &command
+                {
+                    require_group("supported group", supported_group_id)?;
+                }
+                Ok(command)
+            }
+            CommandRequest::DefendNamedZone { group_id, zone_id } => {
+                require_group("group", &group_id)?;
+                let center = state
+                    .get_location(&zone_id)
+                    .ok_or_else(|| format!("unknown zone {zone_id}"))?
+                    .position
+                    .ok_or_else(|| format!("zone {zone_id} has no position"))?;
+                Ok(Command::DefendZone {
+                    group_id,
+                    position: proto::CommandTarget {
+                        x: center.x,
+                        y: center.y,
+                        // A zone is an area of ground, so its defenders go to
+                        // the surface rather than to an exact altitude.
+                        z: None,
+                    },
+                })
+            }
+        }
+    }
+
+    pub(crate) fn from_proto(request: proto::SendCommandRequest) -> Result<Self, Status> {
         use proto::send_command_request::Command as Oneof;
 
         let require_position = |position: Option<proto::CommandTarget>| {
@@ -120,37 +188,42 @@ impl Command {
             Ok(group_id.into())
         };
 
-        match request
+        let command = match request
             .command
             .ok_or_else(|| Status::invalid_argument("command is required"))?
         {
-            Oneof::Move(c) => Ok(Command::Move {
+            Oneof::Move(c) => Command::Move {
                 group_id: require_group_id(c.group_id)?,
                 position: require_position(c.position)?,
-            }),
-            Oneof::SearchAndDestroy(c) => Ok(Command::SearchAndDestroy {
+            },
+            Oneof::SearchAndDestroy(c) => Command::SearchAndDestroy {
                 group_id: require_group_id(c.group_id)?,
                 position: require_position(c.position)?,
-            }),
+            },
             Oneof::DefendZone(c) => {
-                if c.zone_id.is_empty() {
-                    return Err(Status::invalid_argument("zone_id is required"));
+                let group_id = require_group_id(c.group_id)?;
+                match c.position {
+                    Some(position) => Command::DefendZone { group_id, position },
+                    None if c.zone_id.is_empty() => {
+                        return Err(Status::invalid_argument("position or zone_id is required"));
+                    }
+                    None => {
+                        return Ok(CommandRequest::DefendNamedZone {
+                            group_id,
+                            zone_id: c.zone_id,
+                        });
+                    }
                 }
-                Ok(Command::DefendZone {
-                    group_id: require_group_id(c.group_id)?,
-                    zone_id: c.zone_id,
-                    position: c.position,
-                })
             }
             Oneof::Patrol(c) => {
                 if c.waypoints.is_empty() {
                     return Err(Status::invalid_argument("waypoints must not be empty"));
                 }
-                Ok(Command::Patrol {
+                Command::Patrol {
                     group_id: require_group_id(c.group_id)?,
                     waypoints: c.waypoints,
                     loop_: c.r#loop,
-                })
+                }
             }
             Oneof::Support(c) => {
                 if c.supported_group_id.is_empty() {
@@ -159,13 +232,20 @@ impl Command {
                 if c.support_type.is_empty() {
                     return Err(Status::invalid_argument("support_type is required"));
                 }
-                Ok(Command::Support {
+                if c.supporter_group_id == c.supported_group_id {
+                    return Err(Status::invalid_argument("a group cannot support itself"));
+                }
+                Command::Support {
                     supporter_group_id: require_group_id(c.supporter_group_id)?,
                     supported_group_id: c.supported_group_id.into(),
                     support_type: c.support_type,
-                })
+                }
             }
-        }
+            Oneof::Stop(c) => Command::Stop {
+                group_id: require_group_id(c.group_id)?,
+            },
+        };
+        Ok(CommandRequest::Complete(command))
     }
 }
 
@@ -334,7 +414,7 @@ mod tests {
         }
     }
 
-    fn expect_err(result: Result<Command, Status>) -> Status {
+    fn expect_err(result: Result<CommandRequest, Status>) -> Status {
         match result {
             Ok(_) => panic!("expected an error"),
             Err(err) => err,
@@ -343,7 +423,7 @@ mod tests {
 
     #[test]
     fn from_proto_rejects_missing_command() {
-        let err = expect_err(Command::from_proto(proto::SendCommandRequest {
+        let err = expect_err(CommandRequest::from_proto(proto::SendCommandRequest {
             command: None,
         }));
         assert_eq!(err.code(), tonic::Code::InvalidArgument);
@@ -358,7 +438,7 @@ mod tests {
             },
         ));
         assert_eq!(
-            expect_err(Command::from_proto(request)).code(),
+            expect_err(CommandRequest::from_proto(request)).code(),
             tonic::Code::InvalidArgument
         );
     }
@@ -373,7 +453,7 @@ mod tests {
             },
         ));
         assert_eq!(
-            expect_err(Command::from_proto(request)).code(),
+            expect_err(CommandRequest::from_proto(request)).code(),
             tonic::Code::InvalidArgument
         );
     }
@@ -387,7 +467,7 @@ mod tests {
             },
         ));
         assert_eq!(
-            expect_err(Command::from_proto(request)).code(),
+            expect_err(CommandRequest::from_proto(request)).code(),
             tonic::Code::InvalidArgument
         );
     }
@@ -402,7 +482,7 @@ mod tests {
             },
         ));
         assert_eq!(
-            expect_err(Command::from_proto(request)).code(),
+            expect_err(CommandRequest::from_proto(request)).code(),
             tonic::Code::InvalidArgument
         );
     }
@@ -419,11 +499,148 @@ mod tests {
                 group_id: "g1".to_string(),
             },
         ));
-        let command = match Command::from_proto(request) {
-            Ok(command) => command,
-            Err(err) => panic!("expected Ok, got {err}"),
+        let command = match CommandRequest::from_proto(request) {
+            Ok(CommandRequest::Complete(command)) => command,
+            other => panic!("expected a complete command, got {other:?}"),
         };
         assert_eq!(command.group_id(), &GroupId::from("g1"));
+    }
+
+    fn defend(zone_id: &str, position: Option<proto::CommandTarget>) -> proto::SendCommandRequest {
+        oneof(proto::send_command_request::Command::DefendZone(
+            proto::DefendZoneCommand {
+                group_id: "g1".to_string(),
+                zone_id: zone_id.to_string(),
+                position,
+            },
+        ))
+    }
+
+    fn support(supporter: &str, supported: &str) -> proto::SendCommandRequest {
+        oneof(proto::send_command_request::Command::Support(
+            proto::SupportCommand {
+                supporter_group_id: supporter.to_string(),
+                supported_group_id: supported.to_string(),
+                support_type: "medical".to_string(),
+            },
+        ))
+    }
+
+    fn stop(group_id: &str) -> proto::SendCommandRequest {
+        oneof(proto::send_command_request::Command::Stop(
+            proto::StopCommand {
+                group_id: group_id.to_string(),
+            },
+        ))
+    }
+
+    fn cache_with_groups(ids: &[&str]) -> StateCache {
+        let state = StateCache::new();
+        for id in ids {
+            state.upsert_group(proto::Group {
+                id: id.to_string(),
+                ..Default::default()
+            });
+        }
+        state
+    }
+
+    /// Parses and resolves, for the requests that are expected to be well-formed.
+    fn resolve(request: proto::SendCommandRequest, state: &StateCache) -> Result<Command, String> {
+        match CommandRequest::from_proto(request) {
+            Ok(request) => request.resolve(state),
+            Err(status) => panic!("unexpected {status}"),
+        }
+    }
+
+    #[test]
+    fn from_proto_rejects_incomplete_defend_support_and_stop() {
+        let mut defend_without_group = defend("z1", None);
+        if let Some(proto::send_command_request::Command::DefendZone(c)) =
+            &mut defend_without_group.command
+        {
+            c.group_id.clear();
+        }
+        for (request, message) in [
+            (defend("", None), "position or zone_id is required"),
+            (defend_without_group, "group_id is required"),
+            (support("", "g2"), "group_id is required"),
+            (support("g1", ""), "supported_group_id is required"),
+            (support("g1", "g1"), "a group cannot support itself"),
+            (stop(""), "group_id is required"),
+        ] {
+            let err = expect_err(CommandRequest::from_proto(request));
+            assert_eq!(err.code(), tonic::Code::InvalidArgument);
+            assert_eq!(err.message(), message);
+        }
+    }
+
+    #[test]
+    fn defend_position_wins_over_the_zone() {
+        let state = cache_with_groups(&["g1"]);
+        let position = proto::CommandTarget {
+            x: 1.0,
+            y: 2.0,
+            z: Some(3.0),
+        };
+        // Neither an empty nor an unknown zone matters once there is a position.
+        for zone_id in ["", "nowhere"] {
+            assert_eq!(
+                resolve(defend(zone_id, Some(position)), &state),
+                Ok(Command::DefendZone {
+                    group_id: GroupId::from("g1"),
+                    position,
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn defend_zone_resolves_to_the_location_center_at_the_surface() {
+        let state = cache_with_groups(&["g1"]);
+        state.set_locations(vec![proto::Location {
+            id: "z1".to_string(),
+            position: Some(proto::Position {
+                x: 10.0,
+                y: 20.0,
+                z: 30.0,
+            }),
+            ..Default::default()
+        }]);
+        assert_eq!(
+            resolve(defend("z1", None), &state),
+            Ok(Command::DefendZone {
+                group_id: GroupId::from("g1"),
+                position: proto::CommandTarget {
+                    x: 10.0,
+                    y: 20.0,
+                    z: None,
+                },
+            })
+        );
+    }
+
+    #[test]
+    fn resolve_reports_what_is_unknown() {
+        let state = cache_with_groups(&["g1"]);
+        state.set_locations(vec![proto::Location {
+            id: "nowhere".to_string(),
+            position: None,
+            ..Default::default()
+        }]);
+        for (request, reason) in [
+            (defend("z9", None), "unknown zone z9"),
+            (defend("nowhere", None), "zone nowhere has no position"),
+            (support("g1", "g9"), "unknown supported group g9"),
+            (support("g9", "g1"), "unknown group g9"),
+            (stop("g9"), "unknown group g9"),
+        ] {
+            assert_eq!(resolve(request, &state), Err(reason.to_string()));
+        }
+        assert_eq!(
+            resolve(defend("z9", None), &StateCache::new()),
+            Err("unknown group g1".to_string())
+        );
     }
 
     #[test]
@@ -453,14 +670,16 @@ mod tests {
             },
             Command::DefendZone {
                 group_id: GroupId::from("g1"),
-                zone_id: "z1".to_string(),
-                position: None,
+                position: proto::CommandTarget::default(),
             },
             a_patrol(),
             Command::Support {
                 supporter_group_id: GroupId::from("g1"),
                 supported_group_id: GroupId::from("g2"),
                 support_type: "resupply".to_string(),
+            },
+            Command::Stop {
+                group_id: GroupId::from("g1"),
             },
         ]
     }
@@ -476,6 +695,7 @@ mod tests {
                 CommandKind::DefendZone,
                 CommandKind::Patrol,
                 CommandKind::Support,
+                CommandKind::Stop,
             ]
         );
     }
@@ -486,7 +706,7 @@ mod tests {
             .iter()
             .map(|kind| proto::CommandKind::from(*kind) as i32)
             .collect();
-        assert_eq!(wire, vec![1, 2, 3, 4, 5]);
+        assert_eq!(wire, vec![1, 2, 3, 4, 5, 6]);
         assert!(CommandKind::ALL.is_sorted());
     }
 
