@@ -15,11 +15,14 @@ class CfgFunctions {
             PATHTO_FNC(onCallback);
             PATHTO_FNC(executeCommand);
             PATHTO_FNC(clearOrders);
-            PATHTO_FNC(addRoute);
             PATHTO_FNC(startRoute);
+            PATHTO_FNC(beginRoute);
             PATHTO_FNC(targetPosition);
             PATHTO_FNC(followGroup);
             PATHTO_FNC(updateSupports);
+            PATHTO_FNC(updateRouteWatches);
+            PATHTO_FNC(stepRouteWatch);
+            PATHTO_FNC(kickFollower);
             PATHTO_FNC(diagStart);
             PATHTO_FNC(diagSpend);
             PATHTO_FNC(diagTick);

@@ -6,14 +6,14 @@ use std::env::VarError;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use arma_rs::{Context, ContextState, Extension, Group, arma};
+use arma_rs::{Context, ContextState, DirectReturn, Extension, Group, Value, arma};
 use minerva_server::{
     CommandId, CommandOutcome, CommandSink, GroupId, ServerConfig, ServerHandle, SimulationInfo,
     UnitId, WorldBounds, proto,
 };
 
 mod convert;
-mod route;
+mod followers;
 mod sink;
 
 use sink::ArmaCommandSink;
@@ -107,7 +107,10 @@ pub fn init() -> Extension {
                 .command("state", cmd_sim_state)
                 .command("locations", cmd_sim_locations),
         )
-        .group("route", Group::new().command("split", cmd_route_split))
+        .group(
+            "followers",
+            Group::new().command("step", cmd_followers_step),
+        )
         .group(
             "group",
             Group::new()
@@ -174,14 +177,19 @@ fn cmd_diagnostics() -> Result<bool, String> {
     parse_diagnostics(env_value(DIAGNOSTICS_ENV)?.as_deref())
 }
 
-/// Asked by `fnc_addRoute.sqf` for each command that sends a group somewhere;
-/// see [`route::split_route`].
-fn cmd_route_split(
-    start: route::Point,
-    stops: Vec<route::Point>,
-    repeats: bool,
-) -> Vec<Vec<route::Point>> {
-    route::split_route(start, &stops, repeats)
+/// Asked by `fnc_updateRouteWatches.sqf` for each group on a route; see
+/// [`followers::step_group`].
+fn cmd_followers_step(
+    elapsed: f64,
+    is_route_done: bool,
+    leader: followers::Point,
+    followers: Vec<(followers::Point, Value)>,
+) -> Result<DirectReturn, String> {
+    let (is_over, answers) = followers::step_group(elapsed, is_route_done, leader, followers)?;
+    Ok(Value::direct(Value::Array(vec![
+        Value::Boolean(is_over),
+        answers,
+    ])))
 }
 
 fn cmd_sim_info(

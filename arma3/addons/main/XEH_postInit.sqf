@@ -30,6 +30,11 @@ GVAR(lastPayload) = createHashMap;
 // position the supported leader had when the supporter was last sent there]. Keyed by the
 // supporter, so a group can never follow two others at once.
 GVAR(supports) = createHashMap;
+// Groups on a route whose followers are looked after: group netId -> [group,
+// what is known of its vehicles (fnc_stepRouteWatch)], and the mission time that
+// was last done. Everything about a watch is in its entry, so deleting that ends it.
+GVAR(routeWatches) = createHashMap;
+GVAR(routeWatchesTime) = time;
 // fnc_schedulePush's push stats for the current STATS_INTERVAL window:
 // group:upsert calls made and avoided, finished cycles, and the window's start.
 GVAR(statsPushed) = 0;
@@ -108,4 +113,7 @@ addMissionEventHandler ["Ended", {["reset"] call FUNC(call);}];
 addMissionEventHandler ["MPEnded", {["reset"] call FUNC(call);}];
 
 [FUNC(schedulePush), 0, []] call CBA_fnc_addPerFrameHandler;
-[FUNC(updateSupports), SUPPORT_INTERVAL, []] call CBA_fnc_addPerFrameHandler;
+[{
+    call FUNC(updateSupports);
+    call FUNC(updateRouteWatches);
+}, ORDERS_INTERVAL, []] call CBA_fnc_addPerFrameHandler;
