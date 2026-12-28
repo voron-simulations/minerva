@@ -42,6 +42,9 @@ if (!isNil "_listening") then {
     diag_log format ["[minerva] gRPC listening on %1", _listening];
 };
 ["reset"] call FUNC(call);
+// Before sim:info, whose arrival is what tells clients the simulation is up:
+// one that then lists the locations must not find the list still empty.
+call FUNC(pushLocations);
 ["sim:info", [worldName, [worldSize, worldSize], GVAR(factions), date]] call FUNC(call);
 // Groups may not exist yet at postInit, so a low count here isn't an error;
 // fnc_schedulePush logs the count it actually pushes.

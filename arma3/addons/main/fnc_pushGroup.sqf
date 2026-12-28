@@ -165,7 +165,18 @@ private _units = _trackedUnits apply {
     ]
 };
 
-private _args = [_groupId, str (side _group), [_fuelState, _ammoState, _healthState], _hasTask, _waypoints, _units];
+private _args = [
+    _groupId,
+    str (side _group),
+    groupId _group,
+    // Only the leader counts: waypoints are the leader's to follow, and a
+    // player who is an ordinary member does not stop an AI leader from doing so.
+    isPlayer (leader _group),
+    [_fuelState, _ammoState, _healthState],
+    _hasTask,
+    _waypoints,
+    _units
+];
 
 private _last = GVAR(lastPayload) getOrDefault [_groupId, []];
 private _unchanged = !_force

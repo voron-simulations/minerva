@@ -9,14 +9,16 @@ use arma_rs::Value;
 use minerva::init;
 use minerva_server::proto::command_service_client::CommandServiceClient;
 use minerva_server::proto::group_service_client::GroupServiceClient;
+use minerva_server::proto::location_service_client::LocationServiceClient;
 use minerva_server::proto::send_command_request::Command as CommandOneof;
 use minerva_server::proto::simulation_service_client::SimulationServiceClient;
 use minerva_server::proto::unit_service_client::UnitServiceClient;
 use minerva_server::proto::{
-    CommandKind, CommandResult, CommandTarget, DefendZoneCommand, GetSimulationInfoRequest,
-    GetUnitRequest, ListGroupsRequest, ListUnitsRequest, MoveCommand, PatrolCommand,
-    SearchAndDestroyCommand, SendCommandRequest, SubscribeGroupUpdatesRequest,
-    SubscribeSimulationUpdatesRequest, SupportCommand,
+    Capability, CommandKind, CommandResult, CommandTarget, DefendZoneCommand,
+    GetSimulationInfoRequest, GetUnitRequest, ListGroupsRequest, ListLocationsRequest,
+    ListUnitsRequest, Location, MoveCommand, PatrolCommand, Position, SearchAndDestroyCommand,
+    SendCommandRequest, SubscribeGroupUpdatesRequest, SubscribeSimulationUpdatesRequest,
+    SupportCommand, WaypointType,
 };
 use tokio_stream::StreamExt;
 
@@ -72,12 +74,14 @@ fn units_literal(units: &[String]) -> String {
     format!("[{}]", units.join(","))
 }
 
-/// A full `group:upsert` call's args: id, side, readiness (full/idle),
-/// no task, no waypoints, and `units` (pass `"[]"` for none).
+/// A full `group:upsert` call's args: id, side, name, not player-controlled,
+/// readiness (full/idle), no task, no waypoints, and `units` (pass `"[]"` for none).
 fn group_upsert_args(id: &str, side: &str, units: &str) -> Vec<String> {
     vec![
         quoted(id),
         quoted(side),
+        quoted("Alpha 1-1"),
+        "false".to_string(),
         "[1,1,1]".to_string(),
         "false".to_string(),
         "[]".to_string(),
@@ -340,6 +344,128 @@ async fn group_upsert_with_units_is_visible_via_grpc() {
     assert_eq!(unit.group_id, "g1");
     let position = expect_some(unit.state.and_then(|s| s.position));
     assert_eq!((position.x, position.y, position.z), (100.0, 200.0, 300.0));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn group_upsert_reports_name_player_control_and_waypoints() {
+    let extension = init().testing();
+    let (bound, code) = extension.call("start", Some(vec![quoted("127.0.0.1:0")]));
+    assert_eq!(code, 0);
+
+    // A mission can put anything in a group's name. SQF doubles embedded
+    // quotes; the bracket and comma must not be taken for array syntax.
+    let mut args = group_upsert_args("g1", "WEST", "[]");
+    args[2] = r#""Alpha ""One"", [HQ""#.to_string();
+    args[3] = "true".to_string();
+    // What the addon sends for a looped patrol of two points.
+    args[6] = r#"[["MOVE",[1,2,3]],["MOVE",[4,5,6]],["CYCLE",[1,2,3]]]"#.to_string();
+    let (result, code) = extension.call("group:upsert", Some(args));
+    assert_eq!(code, 0, "{result}");
+
+    let mut groups = expect(GroupServiceClient::connect(format!("http://{bound}")).await);
+    let listed = expect(groups.list_groups(ListGroupsRequest { side: None }).await).into_inner();
+    let group = expect_some(listed.groups.into_iter().next());
+    assert_eq!(group.name, r#"Alpha "One", [HQ"#);
+    assert!(group.player_controlled);
+    assert_eq!(
+        group
+            .waypoints
+            .iter()
+            .map(|waypoint| (waypoint.r#type(), waypoint.position.map(|p| p.x)))
+            .collect::<Vec<_>>(),
+        vec![
+            (WaypointType::Move, Some(1.0)),
+            (WaypointType::Move, Some(4.0)),
+        ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sim_locations_replaces_the_list_visible_via_grpc() {
+    let extension = init().testing();
+    let (bound, code) = extension.call("start", Some(vec![quoted("127.0.0.1:0")]));
+    assert_eq!(code, 0);
+
+    let mut client = expect(LocationServiceClient::connect(format!("http://{bound}")).await);
+    let calls = [
+        r#"[["Old","NameCity","Gone after the next call",[0,0,0]]]"#,
+        r#"[["Kavala","NameCityCapital","Kavala, ""West""",[3600.5,13100,8.25]],["airfield:main","Airport","Airfield",[14600,16700,17]]]"#,
+    ];
+    for literal in calls {
+        let (result, code) = extension.call("sim:locations", Some(vec![literal.to_string()]));
+        assert_eq!(code, 0, "{result}");
+    }
+
+    let listed = expect(
+        client
+            .list_locations(ListLocationsRequest { side: None })
+            .await,
+    )
+    .into_inner();
+    assert_eq!(
+        listed.locations,
+        vec![
+            Location {
+                id: "Kavala".to_string(),
+                name: r#"Kavala, "West""#.to_string(),
+                position: Some(Position {
+                    x: 3600.5,
+                    y: 13100.0,
+                    z: 8.25,
+                }),
+                ..Default::default()
+            },
+            Location {
+                id: "airfield:main".to_string(),
+                name: "Airfield".to_string(),
+                capabilities: vec![Capability::Airport as i32],
+                position: Some(Position {
+                    x: 14600.0,
+                    y: 16700.0,
+                    z: 17.0,
+                }),
+                ..Default::default()
+            },
+        ]
+    );
+}
+
+#[test]
+fn sim_locations_rejects_bad_input() {
+    let extension = init().testing();
+    let (result, code) = extension.call("sim:locations", Some(vec!["[]".to_string()]));
+    assert_ne!(code, 0);
+    assert!(result.contains("not started"), "{result}");
+
+    let (_, code) = extension.call("start", Some(vec![quoted("127.0.0.1:0")]));
+    assert_eq!(code, 0);
+    let (_, code) = extension.call("sim:locations", Some(vec!["[]".to_string()]));
+    assert_eq!(code, 0, "a map without locations is not an error");
+    for bad in [
+        r#"[["","NameCity","No id",[0,0,0]]]"#,
+        r#"[["any","NameCity","Nil id",[0,0,0]]]"#,
+        // A position without a height, as the map config has it.
+        r#"[["Kavala","NameCity","Kavala",[1,2]]]"#,
+    ] {
+        let (_, code) = extension.call("sim:locations", Some(vec![bad.to_string()]));
+        assert_ne!(code, 0, "{bad}");
+    }
+}
+
+/// Only a release build of `arma-rs` refuses an unquoted string, which is what
+/// a nil arrives as, so this runs under `cargo test --release` alone.
+#[cfg(not(debug_assertions))]
+#[test]
+fn unquoted_strings_are_refused_in_release() {
+    let extension = init().testing();
+    let (_, code) = extension.call("start", Some(vec![quoted("127.0.0.1:0")]));
+    assert_eq!(code, 0);
+
+    let mut args = group_upsert_args("g1", "WEST", "[]");
+    args[2] = NIL_ID.to_string();
+    let (_, code) = extension.call("group:upsert", Some(args));
+    // 3N: argument N+1 could not be parsed.
+    assert_eq!(code, 32);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

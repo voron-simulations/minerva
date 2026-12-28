@@ -85,8 +85,8 @@ AI-led, or a server that does not report the field.
 `DefendZoneCommand.zone_id` refers to. `position` is its center. `name` may be
 empty. `capabilities` lists only what the server knows, so a missing capability
 does not mean the place lacks it, and `owner` is `SIDE_UNSPECIFIED` when the
-server has no source for ownership. Such a location matches no `side` filter
-other than an omitted one.
+server has no source for ownership. Such a location is not returned when
+`ListLocations` filters by an actual side.
 
 ## Commands
 

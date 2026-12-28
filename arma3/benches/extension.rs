@@ -51,6 +51,8 @@ fn bench_group_upsert(c: &mut Criterion) {
             let args = vec![
                 quoted("g1"),
                 quoted("WEST"),
+                quoted("Alpha 1-1"),
+                "false".to_string(),
                 "[1,1,1]".to_string(),
                 "false".to_string(),
                 "[]".to_string(),

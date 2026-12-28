@@ -18,7 +18,7 @@ what's specific to the Arma 3 adapter (`arma3/`) -- a client should not assume a
 ## Push model
 
 State reaches the server as one `group:upsert` call per sided group (west, east,
-independent, civilian), carrying the group's readiness, waypoints and complete unit list.
+independent, civilian), carrying the group's name, readiness, waypoints and complete unit list.
 Each group gets a turn every second (`TICK`), spread across that second instead of landing
 in one frame. A turn only calls the extension if something changed:
 
@@ -45,7 +45,10 @@ in one frame. A turn only calls the extension if something changed:
   with every group ever created and a reused group ID is not compared against a dead group's
   payload.
 - `Group.waypoints` omits the implicit index-0 start waypoint every Arma group has (a MOVE
-  to its spawn position).
+  to its spawn position). It also omits `CYCLE` waypoints, which looped patrols end with: a
+  `CYCLE` is the instruction to start over, placed on the route's first point, not a
+  destination. The contract has no way to say that a route repeats, so a looped patrol looks
+  the same as a one-way one. `HOLD` is reported as `WAYPOINT_TYPE_GUARD`.
 
 ## Logging
 
@@ -58,6 +61,7 @@ from one stats line a minute:
 | --- | --- |
 | `[minerva] gRPC listening on <addr>` | Once, after `start` succeeded. |
 | `[minerva] init: world <worldName>, size <worldSize>, sided groups: <n>` | Once, at `postInit` after `sim:info`. Groups spawned later aren't counted, so a low `<n>` here is not an error. |
+| `[minerva] locations: <n> published, <a> of them airfields` | Once, at `postInit`. `0` is normal for a map without named places, such as VR. |
 | `[minerva] push cycle: <n> groups (of <total> total)` | When a push cycle's group count differs from the last one logged, and always for the first cycle. `<n>` is the west/east/independent/civilian groups that get pushed; `<total>` is every group, including logic groups (modules, headless clients). `0` means nothing is pushed. |
 | `[minerva] push cycle: <n> group pushes failed` | After a cycle in which `<n>` (non-zero) `group:upsert` calls failed, only if `<n>` differs from the previous cycle's count. Nothing is logged for a clean cycle, so recovery is silent. Pushes made out of band after a kill aren't counted. |
 | `[minerva] push stats: <p> pushed, <s> skipped over <c> cycles` | Every 60 s (`STATS_INTERVAL`), at the first push cycle boundary after it elapses; counts the `<c>` whole cycles since the previous line. `<p>` is the `group:upsert` calls made (failed ones included), `<s>` the ones avoided as unchanged, so `<p>` + `<s>` is the groups pushed per cycle summed over the `<c>` cycles. Out-of-band pushes after a kill aren't counted. Compare `<s>` with `<p>` to see what dirty-only pushing saves. |
@@ -102,7 +106,11 @@ A failed call returns `nil` to SQF.
 
 ## Membership and units
 
-- `ListLocations` is always empty: nothing in this adapter ever calls `set_locations`.
+- `Group.name` is `groupId`, the name shown in game (e.g. `Alpha 1-1`). A mission or player
+  can rename a group.
+- `Group.player_controlled` is `isPlayer` of the group's leader. It is false for a group led
+  by AI that has players in it, and for a group whose AI a headless client runs: a headless
+  client is not a player leading the group, and its AI follows orders.
 - Factions (`SimulationInfo.factions`) are empty unless mission code sets `GVAR(factions)`
   before `postInit` runs (there's no generic way to enumerate "the factions in play" from
   SQF alone).
@@ -112,3 +120,26 @@ A failed call returns `nil` to SQF.
   group (the group of the first real crew seat -- driver, then commander/gunner/turrets),
   not one unit per crew member and not shared between the crew's group and any group
   riding as passengers.
+
+## Locations
+
+`ListLocations` returns the places in the map's own config (`CfgWorlds >> <worldName>`).
+They are sent once at `postInit`, before `sim:info`, so the list is complete by the time
+`GetSimulationInfo` stops answering `UNAVAILABLE`. Locations a mission or mod creates while
+running are not included. There are two kinds:
+
+- **Named places** from `Names`: capitals, cities, villages, `Airport` entries and
+  `NameLocal` (other named spots, such as bases or quarries), if they have a name. The `id`
+  is the config class name, e.g. `Kavala`. Hills, vegetation and sea names are left out.
+- **Airfields**, from the config's runway (ILS) positions: `airfield:main` for the map's
+  primary runway and `airfield:<class>` for each entry under `SecondaryAirports`. The config
+  does not name them, so `name` is always `Airfield`, and `position` is the ILS point, which
+  may be one end of the runway rather than its middle. Most maps, Altis among them, list
+  their airfields under `Names` only as `NameLocal`, so the same airfield can appear twice:
+  once with its name and once with the `CAPABILITY_AIRPORT` capability.
+
+An id is stable across missions, restarts and servers, but only within one `world_name`.
+`position.z` is the ground height, or 0 over water. `CAPABILITY_AIRPORT` is set for airfields
+and `Airport` entries; no other capability is ever reported, because the config does not say
+what else a place has. `owner` is always unspecified, since Arma has no notion of who holds a
+place, and `resources` is always empty.
