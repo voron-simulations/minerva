@@ -62,7 +62,7 @@ switch (_type) do {
         _target params ["_pos", "_radius"];
         [_group] call FUNC(clearOrders);
         (_group addWaypoint [_pos, _radius]) setWaypointType "MOVE";
-        [_group] call FUNC(startRoute);
+        [_group, 1] call FUNC(beginRoute);
         [_id, true] call _fnc_ack;
     };
     case "search_and_destroy": {
@@ -71,7 +71,7 @@ switch (_type) do {
         _target params ["_pos", "_radius"];
         [_group] call FUNC(clearOrders);
         (_group addWaypoint [_pos, _radius]) setWaypointType "SAD";
-        [_group] call FUNC(startRoute);
+        [_group, 1] call FUNC(beginRoute);
         [_id, true] call _fnc_ack;
     };
     case "patrol": {
@@ -99,7 +99,7 @@ switch (_type) do {
             // implicit start waypoint), so the whole route repeats.
             (_group addWaypoint [_firstPos, _firstRadius]) setWaypointType "CYCLE";
         };
-        [_group] call FUNC(startRoute);
+        [_group, _count] call FUNC(beginRoute);
         [_id, true] call _fnc_ack;
     };
     case "defend_zone": {
@@ -111,7 +111,7 @@ switch (_type) do {
         // its next command. GUARD would let it leave to meet enemies reported
         // elsewhere, and SENTRY completes at the first enemy it sees.
         (_group addWaypoint [_pos, _radius]) setWaypointType "HOLD";
-        [_group] call FUNC(startRoute);
+        [_group, 1] call FUNC(beginRoute);
         [_id, true] call _fnc_ack;
     };
     case "support": {

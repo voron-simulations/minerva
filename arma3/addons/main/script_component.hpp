@@ -17,13 +17,21 @@
 // Seconds between "push stats" log lines (fnc_schedulePush).
 #define STATS_INTERVAL 60
 
-// Support (fnc_followGroup, fnc_updateSupports). Seconds between checks of
-// where the supported groups are, how far in meters one must have moved from
-// where its supporter was last sent to have it sent again, and how far short
-// of the supported leader the supporter stops.
-#define SUPPORT_INTERVAL 5
+// Seconds between checks on orders that need looking after: running supports
+// (fnc_updateSupports) and followers on a route (fnc_updateRouteWatches).
+#define ORDERS_INTERVAL 5
+
+// Support (fnc_followGroup). How far in meters the supported group must have
+// moved from where its supporter was last sent to have it sent again, and how
+// far short of the supported leader the supporter stops.
 #define SUPPORT_RETARGET 25
 #define SUPPORT_STANDOFF 15
+
+// How far in meters a follower that stands still is sent (fnc_kickFollower).
+// Orders over 42 to 56 m were seen to get vehicles going. More than the distance
+// at which src/followers.rs takes it for under way. When to do it is up to
+// that file.
+#define KICK_DISTANCE 50
 
 // Name of the waypoint a Stop leaves (fnc_executeCommand), by which
 // fnc_pushGroup tells it from a HOLD that someone ordered. A property of the

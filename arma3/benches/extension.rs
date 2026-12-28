@@ -64,5 +64,28 @@ fn bench_group_upsert(c: &mut Criterion) {
     });
 }
 
-criterion_group!(benches, bench_group_upsert);
+/// What `fnc_updateRouteWatches.sqf` calls once per `ORDERS_INTERVAL` for each
+/// group on a route: here one with three vehicles behind its leader's, and a
+/// company-sized one.
+fn bench_followers_step(c: &mut Criterion) {
+    let extension = init().testing();
+    let follower =
+        r#"[[12345.6,12345.6],["watching",[12345.6,12345.6],30.1,[[12345.6,12345.6],90.1,2]]]"#;
+    for count in [3, 20] {
+        let followers = format!("[{}]", vec![follower; count].join(","));
+        c.bench_function(&format!("followers_step/{count}"), |b| {
+            b.iter(|| {
+                let args = vec![
+                    "5.01".to_string(),
+                    "false".to_string(),
+                    "[13000.1,12345.6]".to_string(),
+                    followers.clone(),
+                ];
+                black_box(extension.call("followers:step", Some(args)));
+            });
+        });
+    }
+}
+
+criterion_group!(benches, bench_group_upsert, bench_followers_step);
 criterion_main!(benches);

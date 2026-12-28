@@ -169,6 +169,21 @@ mission with an AI group will do).
     field of a line has a value, and no line contains `any`, `<null>` or the `NameCheck` of step 17.
     Kill a unit: one `diag: kill` line. With `MINERVA_DIAGNOSTICS=yes` there is a
     `call 'diagnostics' failed` line and no diagnostics.
+21. **Follower kick.** An experiment ([`adapter.md`](adapter.md#commands)): the question is whether it
+    works at all. With diagnostics on, send the four-vehicle BLUFOR group of the Stratis test mission a
+    Move to a point over land at least 700 m away, and watch `[minerva] follower:` lines and the
+    followers' `v` and `pos` for ten minutes. A follower that stands still more than 75 m behind has a `kick` line
+    within about 50 s, and a `hand_back` line up to 25 s later. It helped if `moved` is 20 or more and
+    the vehicle then keeps going until it is near the leader. A `moved` near 0 means that the vehicle
+    ignored the order. If it moves and stalls again each time, the hand-back is what stops it. Check too that:
+    - nobody gets out of a vehicle at a `kick` or a `hand_back`;
+    - a follower that never moves has five kicks at least 60 s apart, one `give_up`, then no more lines;
+    - after the leader has arrived the lines go on for followers still behind, and `GetGroup` shows
+      no waypoint and no `hasTask` then;
+    - with the group halted and formed up, no line appears for several minutes, also after a
+      `DefendZone`;
+    - after a Stop there are no more lines, also when it is sent between a `kick` and its `hand_back`,
+      and the group stays halted. The same for a Support in place of the Stop.
 
 ## Open investigations
 
@@ -178,7 +193,23 @@ Seen live on Stratis: in a group of four vehicles the followers sat at speed 0 f
 100% health, while the leader obeyed every order, creeping at about 2 m/s as if waiting for them.
 They ignored up to five orders. All woke up within 5 s of a kill about 2 km away, and one then
 drove to the target of an order given 16 minutes earlier. Infantry also stalled on a looped patrol.
-The suspect is the AI's combat or formation state, not terrain, but nothing has confirmed it.
+
+Later runs with the diagnostics log showed the same for vehicle groups after Move, SearchAndDestroy
+and Patrol orders, with every logged value normal. The followers stopped within about 40 s of the
+order. Their `dest` was either empty or a point in the formation about 13 m away that never changed.
+That suggests that followers drive to places in the formation rather than to the group's waypoints,
+and that planning the way there gets stuck, but nothing has confirmed it.
+
+**Tried without effect: splitting long legs.** A build that cut every leg of more than 500 m into
+shorter ones with extra waypoints was compared with one that did not, with identical orders and one
+run per order. The followers stalled on both, three out of three, and a lone APC stood still for 385 s on the way
+to an extra waypoint at the waterline. The change was taken out again. One run per order is little, but
+do not try it again without a new reason to think that the length of a leg matters.
+
+**Being tried: kicking followers.** Sending the same order again never helped, but a new order to
+a point 42 to 56 m away got stalled leaders going three times out of three, and sometimes their followers
+within 2 s. The addon now gives a stalled follower such an order by itself
+([`adapter.md`](adapter.md#commands)). Step 21 above is how to find out whether it works.
 
 **Reproduce.** Turn on the [AI diagnostics](adapter.md#ai-diagnostics) and restart the server. Use
 the helpers above, with `ADDR` set to the server, and take for `$G` a group of at least three
@@ -213,14 +244,16 @@ grep 'diag: cap' diag.log                                    # lines are missing
 
 **Read.** Compare the followers (`lead=0`) with the leader, in the lines between two orders. In a
 vehicle, look at the `cmdr=1` line for the orders and at the `drv=1` line for the driving. These
-readings follow from what the commands are documented to return; they have not been checked against
-a stalled group yet:
+readings follow from what the commands are documented to return. Live groups have shown that `ready`
+and `cmd` do not tell a stalled vehicle from a driving one: a leader has `ready=0` whenever it is
+under orders, and followers have `ready=1 cmd=MOVE` both while driving and while stalled. Go by `v`,
+`pos` and `dest`:
 
 | Reading | Followers' values |
 | --- | --- |
-| Waiting for formation | `v=0`, `cmd=-`, `ready=1`, `stopped=0`, `dest` in mode `FORMATION_PLANNED` or `DoNotPlanFormation` and close to `pos`: the unit thinks that it is in its place. The leader has `v` around 2, `dest` in `LEADER_PLANNED` far away, and a growing `dlead` on the followers. |
+| Waiting for formation | `v=0`, `stopped=0`, `dest` in mode `FORMATION_PLANNED` or `DoNotPlanFormation` and close to `pos`: the unit thinks that it is in its place. The leader has `v` around 2, `dest` in `LEADER_PLANNED` far away, and a growing `dlead` on the followers. |
 | Holding position in combat | `beh=COMBAT` (or `STEALTH`), often `cmd=ATTACK`, `FIRE`, `ATTACKFIRE`, `HIDE` or `WAIT`, and `atgt` or `etgt` starting with `1@`. `beh=COMBAT` with both at `0` for minutes is a state left over from a contact, which fits a kill ending it. |
-| Stuck planning a path | `v=0`, `dest` far from `pos` in a mode with `PLANNED` and the same in every line, `canmove=1`, `fuel` above 0, and `beh` not `COMBAT`. `cmd=MOVE` with `ready=0` says the same. |
+| Stuck planning a path | `v=0`, `dest` far from `pos` in a mode with `PLANNED` and the same in every line, `canmove=1`, `fuel` above 0, and `beh` not `COMBAT`. |
 | Kept an old order | `dest` is at the target of an earlier command, and the `after:` line has the same `dest` as the `before:` line, although `wp` is `1/2` and the leader's `dest` changed. |
 | Told to stand still | `stopped=1` or `cmd=STOP`: something, such as a mission script, used `doStop` or `commandStop`. Minerva never does. |
 | Never got the order, not local | `local=0/<n>` and `dest=remote`: another machine runs the unit, so its log has to be looked at. If `wp` in the `after:` line is not at `1/<n>`, the group's waypoint was not switched either. A follower with a different `local` than its leader is suspicious in itself. |

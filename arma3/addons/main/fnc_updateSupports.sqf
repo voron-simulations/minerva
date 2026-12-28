@@ -1,6 +1,6 @@
 #include "script_component.hpp"
 /*
-    Run by CBA every SUPPORT_INTERVAL seconds: moves each supporting group
+    Run every ORDERS_INTERVAL seconds: moves each supporting group
     after the group it supports, and ends the support once either has no
     living member left. The supporter then finishes the leg it is on, i.e. it
     goes to where the supported group last was.

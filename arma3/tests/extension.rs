@@ -425,6 +425,85 @@ async fn group_upsert_reports_only_orders_still_to_carry_out() {
     }
 }
 
+/// Calls `followers:step` the way `fnc_updateRouteWatches.sqf` does.
+fn followers_step(
+    extension: &arma_rs::testing::Extension,
+    is_route_done: &str,
+    followers: &str,
+) -> (String, i32) {
+    let args = ["5.01", is_route_done, "[9000.5,1000]", followers].map(str::to_string);
+    extension.call("followers:step", Some(args.to_vec()))
+}
+
+/// Plays the addon's part: feeds the memory in each answer into the next call.
+/// The server is not started: this needs none.
+#[test]
+fn followers_step_kicks_a_stalled_vehicle_and_hands_it_back() {
+    let extension = init().testing();
+    let mut memory = "[]".to_string();
+    let mut actions = Vec::new();
+    for step in 1..=13 {
+        let followers = format!("[[[1000.1,1000],{memory}]]");
+        let (answer, code) = followers_step(&extension, "true", &followers);
+        assert_eq!(code, 0, "{answer}");
+        let (is_over, mut answers): (bool, Vec<(String, u32, f64, Value)>) =
+            expect(arma_rs::FromArma::from_arma(answer));
+        assert!(!is_over);
+        assert_eq!(answers.len(), 1);
+        let (action, number, _, next) = answers.remove(0);
+        if action != "none" {
+            actions.push((step, action, number));
+        }
+        memory = next.to_string();
+    }
+    assert_eq!(
+        actions,
+        vec![(9, "kick".to_string(), 1), (13, "hand_back".to_string(), 1)]
+    );
+}
+
+/// The text the addon feeds to `parseSimpleArray`.
+#[test]
+fn followers_step_answers_with_an_sqf_array() {
+    let extension = init().testing();
+    for (is_route_done, followers, expected) in [
+        ("true", "[]", "[true,[]]"),
+        ("false", "[]", "[false,[]]"),
+        (
+            "true",
+            r#"[[[1000.1,1000],[]],[[1,2],["given_up"]],[[1025.1,1000],["kicked",[[1000.1,1000],5,2]]]]"#,
+            // The first one is new, and has stood still for this step already.
+            r#"[false,[["none",0,0,["watching",[1000.1,1000],5,[]]],["none",0,0,["given_up"]],["hand_back",2,25,["watching",[1025.1,1000],0,[[1000.1,1000],10,2]]]]]"#,
+        ),
+    ] {
+        assert_eq!(
+            followers_step(&extension, is_route_done, followers),
+            (expected.to_string(), 0),
+            "{followers}"
+        );
+    }
+}
+
+/// Arma hands the extension a buffer of about 10 kB for the answer, and an
+/// answer that does not fit is an error.
+#[test]
+fn followers_step_answer_fits_the_buffer_for_a_very_large_group() {
+    let extension = init().testing();
+    let follower = r#"[[30000.1,30000.1],["watching",[30000.1,30000.1],10000.1,[[30000.1,30000.1],10000.1,5]]]"#;
+    let followers = format!("[{}]", vec![follower; 80].join(","));
+    let (answer, code) = followers_step(&extension, "false", &followers);
+    assert_eq!(code, 0);
+    assert!(answer.len() < 9000, "{}", answer.len());
+}
+
+#[test]
+fn followers_step_rejects_a_malformed_memory() {
+    let extension = init().testing();
+    let (answer, code) = followers_step(&extension, "false", r#"[[[1,2],["asleep"]]]"#);
+    assert_eq!(code, 9);
+    assert!(answer.contains("malformed follower memory"), "{answer}");
+}
+
 /// The addon removes a group whose last member died and upserts it again if it
 /// regains one: a client must see it go, get a clear refusal, and see it return.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

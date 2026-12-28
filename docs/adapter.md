@@ -82,6 +82,7 @@ logged by their Minerva id only, never by name, because a player can give a grou
 | `[minerva] command: <kind> for <id>: failed, <reason>` | Every command the addon refused. Commands the server refuses itself (an unknown group or zone, an unsupported kind) never reach the addon and are not logged. |
 | `[minerva] support: <a> follows <b> (type: <support_type>)` | When a Support command is carried out. `<a>` and `<b>` are group ids. |
 | `[minerva] support: <a> stopped following <b>: a group is gone` | When a Support ends because either group has no living member. Not logged when another command ends it. |
+| `[minerva] follower: <action> t=<s> g=<group> veh=<vehicle> dlead=<m> kicks=<n> moved=<m>` | When a vehicle that stalled behind its leader is kicked, handed back or given up (see Commands). `<action>` is `kick`, `hand_back` or `give_up`, `t` the mission time in seconds, `g` and `veh` are ids, `dlead` the distance to the leader's vehicle in meters, `kicks` how many kicks in a row the vehicle got in that place, and `moved` how many meters it is from where it was last kicked (`0` for a kick). |
 | `[minerva] diag: ...` | Only with `MINERVA_DIAGNOSTICS=1`, see AI diagnostics. |
 | `[minerva] call '<function>' failed: errcode <e> (<name>), retcode <r>, result: <text>, args: <args>` | Every failed extension call, the cause behind the failure count above. `<args>` is the call's arguments as SQF serialized them (`str`), cut off at 400 characters, with the group name in a `group:upsert` replaced by `<redacted>`. Not throttled: a call that always fails logs once per attempt, i.e. up to once per group per second for `group:upsert`. |
 
@@ -113,6 +114,7 @@ hold ids and class names, never the name of a group, unit or player:
 | Line | When |
 | --- | --- |
 | `[minerva] diag: unit t=<s> why=<why> g=<group> u=<unit> ...` | One per living member of a group. `why=tick`: every 10 s, for each group with a waypoint left to complete or a running Support, but not for a stopped one. `why=before:<kind>` and `why=after:<kind>`: for a commanded group, just before the command changes its orders and 2 s later. A Support that is refused because the supported group is gone has both too. |
+| `[minerva] diag: route t=<s> g=<group> ordered=<n> placed=<p>` | One per `Move`, `SearchAndDestroy`, `DefendZone` and `Patrol` carried out. `<n>` is the number of points ordered and `<p>` the number of Arma waypoints the group has for them, including the `CYCLE` that ends a looped patrol. Not capped. |
 | `[minerva] diag: kill t=<s> id=<id> type=<class> tracked=<n> leaders=<group>@<m>,...` | Whenever Arma reports something killed, with the distance in meters to the leader of each of the `<n>` groups that `why=tick` covers, `-` if there are none. At most 20 groups are listed. |
 | `[minerva] diag: cap t=<s> kind=<kind> omitted=<n>` | At the end of a 10 s interval in which `<n>` lines were left out. `<kind>` is `tick`, `command` or `kill`. |
 
@@ -200,6 +202,29 @@ Arma's AI does on contact; the points on `Stop` and `Move` below have what was s
   is carried out, or refused, within a frame or so.
 - `Move`/`SearchAndDestroy`/`Patrol` place normal `"MOVE"`/`"SAD"` waypoints. A present `z` in a
   `CommandTarget` is placed as an exact ASL altitude (`addWaypoint` with a radius of -1).
+- **Followers that stall are kicked: an experiment.** In groups of several vehicles, followers were
+  seen to stop within a minute of an order and stay hundreds of meters behind their leader. The cause
+  is not known, and neither is whether this helps: it has not been tried in the game. After a `Move`,
+  `SearchAndDestroy`, `Patrol` or `DefendZone` the addon checks the group's vehicles every 5 s. One
+  that has moved less than 5 m in 45 s, all that time more than 75 m from the leader's vehicle, gets an
+  order of its own (`doMove`) to a point 50 m towards the leader, or to where the leader is if that
+  point is on water (on land, for a ship). Once it is 20 m from where it was, or after 20 s, it is told to follow the leader
+  again (`doFollow`).
+  - A vehicle is kicked at most once every 60 s. If it stalls again within 20 m of where it was last
+    kicked, that counts as another kick in a row, and after five it is left alone until the group's next route
+    command. With no usable point, nothing is done until there is one.
+  - It covers land vehicles and ships that the group crews, with a living driver, and able to move.
+    It leaves out the leader's vehicle, aircraft, men on foot, vehicles that a player drives or
+    commands, groups that a player leads, and vehicles whose AI another machine runs.
+  - It goes on after the leader has arrived and the task is over, since followers may still be far
+    behind. It ends when the route is done and each of these vehicles is within 75 m of the leader or was given up. For
+    a `DefendZone` and a looped patrol, whose routes are never done, it ends with the next command.
+  - `Stop`, `Support` and any other command end it at once. A vehicle that was kicked just before
+    still drives to its point, and Arma then has it return to formation.
+  - It does not look at why a vehicle stands still. One that halts to fight, or whose place in the
+    formation is more than 75 m from a halted leader, is kicked as well.
+  - Clients do not see any of it: the group's waypoints and task stay as ordered. The log has a line for
+    each step (see Logging).
 - A Move to a point in open water is accepted for a group that cannot swim or sail there. It ends
   early, at the shore: in a live test the leader stopped about 130 m short of the target. The order
   is then over, as if the group had arrived.
