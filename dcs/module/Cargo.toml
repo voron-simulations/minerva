@@ -23,3 +23,12 @@ minerva-dcs = { workspace = true }
 # `module`: take the Lua API from the process that loads us instead of linking a
 # Lua of our own.
 mlua = { workspace = true, features = ["lua51", "module"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_LibraryLoader"] }
+
+[dev-dependencies]
+libloading = { workspace = true }
+minerva-server = { workspace = true }
+tokio = { workspace = true, features = ["rt-multi-thread"] }
+tonic = { workspace = true, features = ["transport"] }
