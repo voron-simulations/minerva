@@ -57,6 +57,14 @@ diag_log format [
     worldName, worldSize, count (allGroups select {(side _x) in [west, east, independent, civilian]})
 ];
 
+// Asked once: the environment of a running process does not change. nil means
+// MINERVA_DIAGNOSTICS has a value the extension refused, which fnc_call logged.
+private _diagnostics = ["diagnostics"] call FUNC(call);
+GVAR(diagnostics) = !isNil "_diagnostics" && {_diagnostics isEqualTo "true"};
+if (GVAR(diagnostics)) then {
+    call FUNC(diagStart);
+};
+
 addMissionEventHandler ["ExtensionCallback", FUNC(onCallback)];
 
 addMissionEventHandler ["EntityKilled", {

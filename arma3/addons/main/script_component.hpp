@@ -41,6 +41,17 @@
 #define FLYING_MIN_HEIGHT 5
 #define FLIGHT_MIN_ALTITUDE 100
 
+// AI diagnostics log (fnc_diagStart), when it is on. Seconds between snapshots
+// of the groups under orders, seconds from a command to the snapshot after it,
+// and the most lines per DIAG_INTERVAL: unit lines, once for the regular
+// snapshots and once more for those around commands, and kill lines. A kill line
+// names at most DIAG_MAX_KILL_GROUPS groups.
+#define DIAG_INTERVAL 10
+#define DIAG_AFTER_COMMAND 2
+#define DIAG_MAX_UNIT_LINES 60
+#define DIAG_MAX_KILL_LINES 20
+#define DIAG_MAX_KILL_GROUPS 20
+
 // Resolution of the group:upsert payload (fnc_pushGroup), as steps per unit:
 // rounding multiplies and divides by an exact integer, where a step such as
 // 0.1 is not exactly representable as a float. Engine floats jitter far below

@@ -51,6 +51,10 @@ private _fnc_target = {
     [[_x, _y, _zArr select 0], -1]
 };
 
+if (GVAR(diagnostics)) then {
+    [_group, _type] call FUNC(diagCommand);
+};
+
 switch (_type) do {
     case "move": {
         _extra params ["_x", "_y", "_zArr"];
