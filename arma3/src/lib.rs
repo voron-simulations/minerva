@@ -13,6 +13,7 @@ use minerva_server::{
 };
 
 mod convert;
+mod route;
 mod sink;
 
 use sink::ArmaCommandSink;
@@ -106,6 +107,7 @@ pub fn init() -> Extension {
                 .command("state", cmd_sim_state)
                 .command("locations", cmd_sim_locations),
         )
+        .group("route", Group::new().command("split", cmd_route_split))
         .group(
             "group",
             Group::new()
@@ -170,6 +172,16 @@ fn cmd_reset(ctx: Context) -> Result<bool, String> {
 /// Asked by the addon once at init; SQF cannot read the environment itself.
 fn cmd_diagnostics() -> Result<bool, String> {
     parse_diagnostics(env_value(DIAGNOSTICS_ENV)?.as_deref())
+}
+
+/// Asked by `fnc_addRoute.sqf` for each command that sends a group somewhere;
+/// see [`route::split_route`].
+fn cmd_route_split(
+    start: route::Point,
+    stops: Vec<route::Point>,
+    repeats: bool,
+) -> Vec<Vec<route::Point>> {
+    route::split_route(start, &stops, repeats)
 }
 
 fn cmd_sim_info(

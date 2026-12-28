@@ -169,6 +169,17 @@ mission with an AI group will do).
     field of a line has a value, and no line contains `any`, `<null>` or the `NameCheck` of step 17.
     Kill a unit: one `diag: kill` line. With `MINERVA_DIAGNOSTICS=yes` there is a
     `call 'diagnostics' failed` line and no diagnostics.
+21. **Split legs.** With diagnostics on, send a vehicle group a Move to a point 1.2 km away over land:
+    the journal has `diag: route ... ordered=1 placed=3 dropped=0`, and `waypoints` in the debug
+    console has two waypoints named `minerva_main_via` before the target. The vehicles pass them
+    without stopping to form up. All the way, `GetGroup` shows one waypoint, the target at exactly
+    the requested `x` and `y`, and `hasTask: true`; on arrival both are gone. Then:
+    - a Move of 400 m has `placed=1`;
+    - a looped Patrol with points 1.2 km apart shows only its own points in `GetGroup` on every leg,
+      and the group goes around more than once, without returning to where it started from;
+    - a Move across a bay has `dropped` above 0 and no waypoint in the water, and one for a boat has
+      none on land;
+    - a Move of a helicopter over 1.2 km has `placed=1`, in flight and landed.
 
 ## Open investigations
 
@@ -178,7 +189,18 @@ Seen live on Stratis: in a group of four vehicles the followers sat at speed 0 f
 100% health, while the leader obeyed every order, creeping at about 2 m/s as if waiting for them.
 They ignored up to five orders. All woke up within 5 s of a kill about 2 km away, and one then
 drove to the target of an order given 16 minutes earlier. Infantry also stalled on a looped patrol.
-The suspect is the AI's combat or formation state, not terrain, but nothing has confirmed it.
+
+Later runs with the diagnostics log showed the same for vehicle groups after Move, SearchAndDestroy
+and Patrol orders, with every logged value normal. That points at the engine failing to plan a path
+for particular pairs of start and target, but nothing has confirmed it. Orders of 635 m stalled,
+while orders of 42 m, 56 m, 239 m, 650 m and 655 m drove at once, so length alone does not explain it.
+
+**Being tried: split legs.** The addon now cuts legs of more than 500 m into shorter ones
+([`adapter.md`](adapter.md#commands)), in case long legs are the trigger. To find out, first repeat
+orders that stalled, from the same start to the same target, several times each, then run the
+sequence below. The `diag: route` line tells whether an order was split. If split orders still
+stall, long legs are not the cause, or not the only one. If none does, that is only evidence when
+the same orders still stall with a build from before the change.
 
 **Reproduce.** Turn on the [AI diagnostics](adapter.md#ai-diagnostics) and restart the server. Use
 the helpers above, with `ADDR` set to the server, and take for `$G` a group of at least three
@@ -213,15 +235,16 @@ grep 'diag: cap' diag.log                                    # lines are missing
 
 **Read.** Compare the followers (`lead=0`) with the leader, in the lines between two orders. In a
 vehicle, look at the `cmdr=1` line for the orders and at the `drv=1` line for the driving. These
-readings follow from what the commands are documented to return; they have not been checked against
-a stalled group yet:
+readings follow from what the commands are documented to return. Live groups have
+shown that `ready` and `cmd` do not tell a stalled group from a driving one: a leader has `ready=0` whenever it is under orders, driving or not, and followers have `ready=1 cmd=MOVE`
+both while driving and while stalled. Go by `v`, `pos` and `dest`:
 
 | Reading | Followers' values |
 | --- | --- |
-| Waiting for formation | `v=0`, `cmd=-`, `ready=1`, `stopped=0`, `dest` in mode `FORMATION_PLANNED` or `DoNotPlanFormation` and close to `pos`: the unit thinks that it is in its place. The leader has `v` around 2, `dest` in `LEADER_PLANNED` far away, and a growing `dlead` on the followers. |
+| Waiting for formation | `v=0`, `stopped=0`, `dest` in mode `FORMATION_PLANNED` or `DoNotPlanFormation` and close to `pos`: the unit thinks that it is in its place. The leader has `v` around 2, `dest` in `LEADER_PLANNED` far away, and a growing `dlead` on the followers. |
 | Holding position in combat | `beh=COMBAT` (or `STEALTH`), often `cmd=ATTACK`, `FIRE`, `ATTACKFIRE`, `HIDE` or `WAIT`, and `atgt` or `etgt` starting with `1@`. `beh=COMBAT` with both at `0` for minutes is a state left over from a contact, which fits a kill ending it. |
-| Stuck planning a path | `v=0`, `dest` far from `pos` in a mode with `PLANNED` and the same in every line, `canmove=1`, `fuel` above 0, and `beh` not `COMBAT`. `cmd=MOVE` with `ready=0` says the same. |
-| Kept an old order | `dest` is at the target of an earlier command, and the `after:` line has the same `dest` as the `before:` line, although `wp` is `1/2` and the leader's `dest` changed. |
+| Stuck planning a path | `v=0`, `dest` far from `pos` in a mode with `PLANNED` and the same in every line, `canmove=1`, `fuel` above 0, and `beh` not `COMBAT`. |
+| Kept an old order | `dest` is at the target of an earlier command, and the `after:` line has the same `dest` as the `before:` line, although `wp` is at `1/<n>` and the leader's `dest` changed. |
 | Told to stand still | `stopped=1` or `cmd=STOP`: something, such as a mission script, used `doStop` or `commandStop`. Minerva never does. |
 | Never got the order, not local | `local=0/<n>` and `dest=remote`: another machine runs the unit, so its log has to be looked at. If `wp` in the `after:` line is not at `1/<n>`, the group's waypoint was not switched either. A follower with a different `local` than its leader is suspicious in itself. |
 | Cannot move | `canmove=0`, `fuel=0.00` or `life=INCAPACITATED`. A vehicle with no `drv=1` line has no living driver from the group. |

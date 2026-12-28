@@ -31,6 +31,9 @@ enum RouteStep {
     /// The marker that makes a patrol repeat. It sits on top of the route's
     /// first point, so reporting it would draw a destination that does not exist.
     Cycle,
+    /// A point `fnc_addRoute.sqf` put on the way to the next destination to
+    /// break up a long leg. Nobody ordered it, so it is not reported.
+    Via,
     /// What `fnc_executeCommand.sqf`'s "stop" leaves behind to hold the group
     /// in place. It is the absence of orders, not one to report.
     Stop,
@@ -39,6 +42,7 @@ enum RouteStep {
 fn route_step((waypoint_type, position): (String, [f64; 3])) -> RouteStep {
     match waypoint_type.as_str() {
         "CYCLE" => RouteStep::Cycle,
+        "VIA" => RouteStep::Via,
         "STOP" => RouteStep::Stop,
         destination => RouteStep::Destination(proto::Waypoint {
             r#type: waypoint_type_from_str(destination) as i32,
@@ -79,7 +83,7 @@ pub fn orders_from_route(
         .skip(first_reported)
         .filter_map(|step| match step {
             RouteStep::Destination(waypoint) => Some(waypoint),
-            RouteStep::Cycle | RouteStep::Stop => None,
+            RouteStep::Cycle | RouteStep::Via | RouteStep::Stop => None,
         })
         .collect();
     Orders {
@@ -297,6 +301,28 @@ mod tests {
         assert_eq!(orders(false, 1, &["STOP"]), (false, vec![]));
         // Something the mission queued behind it is still an order.
         assert_eq!(orders(false, 1, &["STOP", "MOVE"]), (true, vec![2.0]));
+    }
+
+    #[test]
+    fn via_points_are_not_reported() {
+        // A patrol of two points, 2.0 and 5.0, with its long legs split.
+        let split = ["VIA", "MOVE", "VIA", "VIA", "MOVE"];
+        for current in 1..=2 {
+            assert_eq!(orders(false, current, &split), (true, vec![2.0, 5.0]));
+        }
+        // On the way to the second one, whichever part of the leg it is on.
+        for current in 3..=5 {
+            assert_eq!(orders(false, current, &split), (true, vec![5.0]));
+        }
+        assert_eq!(orders(false, 6, &split), (false, vec![]));
+    }
+
+    #[test]
+    fn looped_route_with_via_points_stays_whole() {
+        let looped = ["VIA", "MOVE", "VIA", "MOVE", "VIA", "CYCLE"];
+        for current in 1..=6 {
+            assert_eq!(orders(false, current, &looped), (true, vec![2.0, 4.0]));
+        }
     }
 
     #[test]
