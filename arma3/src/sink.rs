@@ -26,10 +26,16 @@ impl ArmaCommandSink {
 /// server's filter would be answered by the SQF `default` case ("unknown
 /// command type") at once instead of silently timing out; the extension
 /// installs no `tracing` subscriber, so a log line here would go nowhere.
+///
+/// Written out rather than `CommandKind::ALL`, so that a kind added to the
+/// contract is not advertised here before the SQF can execute it.
 const SUPPORTED: &[CommandKind] = &[
     CommandKind::Move,
     CommandKind::SearchAndDestroy,
+    CommandKind::DefendZone,
     CommandKind::Patrol,
+    CommandKind::Support,
+    CommandKind::Stop,
 ];
 
 impl CommandSink for ArmaCommandSink {

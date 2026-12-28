@@ -17,8 +17,8 @@ use minerva_server::proto::{
     Capability, CommandKind, CommandResult, CommandTarget, DefendZoneCommand,
     GetSimulationInfoRequest, GetUnitRequest, ListGroupsRequest, ListLocationsRequest,
     ListUnitsRequest, Location, MoveCommand, PatrolCommand, Position, SearchAndDestroyCommand,
-    SendCommandRequest, SubscribeGroupUpdatesRequest, SubscribeSimulationUpdatesRequest,
-    SupportCommand, WaypointType,
+    SendCommandRequest, StopCommand, SubscribeGroupUpdatesRequest,
+    SubscribeSimulationUpdatesRequest, SupportCommand, WaypointType,
 };
 use tokio_stream::StreamExt;
 
@@ -635,7 +635,10 @@ async fn sim_info_and_state_are_visible_via_grpc() {
         vec![
             CommandKind::Move as i32,
             CommandKind::SearchAndDestroy as i32,
+            CommandKind::DefendZone as i32,
             CommandKind::Patrol as i32,
+            CommandKind::Support as i32,
+            CommandKind::Stop as i32,
         ]
     );
     let world_size = expect_some(info.world_size);
@@ -796,6 +799,41 @@ fn request_and_payload(kind: CommandKind) -> (SendCommandRequest, Vec<Value>) {
                 Value::Array(vec![number(5.0)]),
             ],
         ),
+        // By zone id, to show SQF only ever gets the resolved position.
+        CommandKind::DefendZone => (
+            SendCommandRequest {
+                command: Some(CommandOneof::DefendZone(DefendZoneCommand {
+                    group_id: "g1".to_string(),
+                    zone_id: "Kavala".to_string(),
+                    position: None,
+                })),
+            },
+            vec![
+                text("defend_zone"),
+                text("g1"),
+                number(3600.0),
+                number(13100.0),
+                Value::Array(Vec::new()),
+            ],
+        ),
+        CommandKind::Support => (
+            SendCommandRequest {
+                command: Some(CommandOneof::Support(SupportCommand {
+                    supporter_group_id: "g1".to_string(),
+                    supported_group_id: "g2".to_string(),
+                    support_type: "medical".to_string(),
+                })),
+            },
+            vec![text("support"), text("g1"), text("g2"), text("medical")],
+        ),
+        CommandKind::Stop => (
+            SendCommandRequest {
+                command: Some(CommandOneof::Stop(StopCommand {
+                    group_id: "g1".to_string(),
+                })),
+            },
+            vec![text("stop"), text("g1")],
+        ),
         other => panic!("{other:?} is advertised as supported but has no payload test"),
     }
 }
@@ -818,7 +856,16 @@ async fn every_supported_kind_is_dispatched_to_sqf() {
         ]),
     );
     assert_eq!(code, 0);
-    let (_, code) = extension.call("group:upsert", Some(group_upsert_args("g1", "WEST", "[]")));
+    for id in ["g1", "g2"] {
+        let (_, code) = extension.call("group:upsert", Some(group_upsert_args(id, "WEST", "[]")));
+        assert_eq!(code, 0);
+    }
+    let (_, code) = extension.call(
+        "sim:locations",
+        Some(vec![
+            r#"[["Kavala","NameCityCapital","Kavala",[3600,13100,8]]]"#.to_string(),
+        ]),
+    );
     assert_eq!(code, 0);
 
     let mut simulation = expect(SimulationServiceClient::connect(format!("http://{bound}")).await);
@@ -855,39 +902,48 @@ async fn every_supported_kind_is_dispatched_to_sqf() {
     }
 }
 
-/// `DefendZone` and `Support` have no SQF implementation, so the server must
-/// refuse them itself. Nothing acks in this test, so a command that reached
-/// the sink would come back as "timeout" after the dispatcher's wait rather
-/// than "not supported": the reason is what shows the refusal came from the
-/// server.
+/// What a command that the server or SQF turns down looks like to a client.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn unsupported_commands_fail_with_not_supported() {
+async fn refused_commands_fail_with_the_reason() {
     let extension = init().testing();
     let (bound, code) = extension.call("start", Some(vec![quoted("127.0.0.1:0")]));
     assert_eq!(code, 0);
-    let (_, code) = extension.call("group:upsert", Some(group_upsert_args("g1", "WEST", "[]")));
-    assert_eq!(code, 0);
+    for id in ["g1", "g2"] {
+        let (_, code) = extension.call("group:upsert", Some(group_upsert_args(id, "WEST", "[]")));
+        assert_eq!(code, 0);
+    }
 
     let mut commands = expect(CommandServiceClient::connect(format!("http://{bound}")).await);
-    let requests = [
-        SendCommandRequest {
-            command: Some(CommandOneof::DefendZone(DefendZoneCommand {
-                group_id: "g1".to_string(),
-                zone_id: "z1".to_string(),
-                position: None,
-            })),
-        },
-        SendCommandRequest {
-            command: Some(CommandOneof::Support(SupportCommand {
-                supporter_group_id: "g1".to_string(),
-                supported_group_id: "g2".to_string(),
-                support_type: "resupply".to_string(),
-            })),
-        },
-    ];
-    for request in requests {
-        let response = expect(commands.send_command(request).await).into_inner();
-        assert_eq!(response.result, CommandResult::Failure as i32);
-        assert_eq!(response.reason, "not supported");
-    }
+    let defend = SendCommandRequest {
+        command: Some(CommandOneof::DefendZone(DefendZoneCommand {
+            group_id: "g1".to_string(),
+            zone_id: "z1".to_string(),
+            position: None,
+        })),
+    };
+    // No location was published, so the server refuses this without asking SQF.
+    let response = expect(commands.send_command(defend).await).into_inner();
+    assert_eq!(response.result, CommandResult::Failure as i32);
+    assert_eq!(response.reason, "unknown zone z1");
+
+    // Refused by SQF: the supported group died after its last push.
+    let (request, _) = request_and_payload(CommandKind::Support);
+    let call = tokio::spawn(async move { commands.send_command(request).await });
+    let items = next_command_callback(&extension);
+    let id = match items.first() {
+        Some(Value::String(id)) => id.clone(),
+        other => panic!("expected a string id first, got {other:?}"),
+    };
+    let (_, code) = extension.call(
+        "command:ack",
+        Some(vec![
+            quoted(&id),
+            "false".to_string(),
+            quoted("supported group is gone"),
+        ]),
+    );
+    assert_eq!(code, 0);
+    let response = expect(expect(call.await)).into_inner();
+    assert_eq!(response.result, CommandResult::Failure as i32);
+    assert_eq!(response.reason, "supported group is gone");
 }

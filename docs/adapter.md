@@ -65,6 +65,8 @@ from one stats line a minute:
 | `[minerva] push cycle: <n> groups (of <total> total)` | When a push cycle's group count differs from the last one logged, and always for the first cycle. `<n>` is the west/east/independent/civilian groups that get pushed; `<total>` is every group, including logic groups (modules, headless clients). `0` means nothing is pushed. |
 | `[minerva] push cycle: <n> group pushes failed` | After a cycle in which `<n>` (non-zero) `group:upsert` calls failed, only if `<n>` differs from the previous cycle's count. Nothing is logged for a clean cycle, so recovery is silent. Pushes made out of band after a kill aren't counted. |
 | `[minerva] push stats: <p> pushed, <s> skipped over <c> cycles` | Every 60 s (`STATS_INTERVAL`), at the first push cycle boundary after it elapses; counts the `<c>` whole cycles since the previous line. `<p>` is the `group:upsert` calls made (failed ones included), `<s>` the ones avoided as unchanged, so `<p>` + `<s>` is the groups pushed per cycle summed over the `<c>` cycles. Out-of-band pushes after a kill aren't counted. Compare `<s>` with `<p>` to see what dirty-only pushing saves. |
+| `[minerva] support: <a> follows <b> (type: <support_type>)` | When a Support command is carried out. `<a>` and `<b>` are group names. |
+| `[minerva] support: <a> stopped following <b>: a group is gone` | When a Support ends because either group has no living member. Not logged when another command ends it. |
 | `[minerva] call '<function>' failed: errcode <e> (<name>), retcode <r>, result: <text>, args: <args>` | Every failed extension call, the cause behind the failure count above. `<args>` is the call's arguments as SQF serialized them (`str`), cut off at 400 characters. Not throttled: a call that always fails logs once per attempt, i.e. up to once per group per second for `group:upsert`. |
 
 `<e>` is the engine's error code: `101` (`SYNTAX_ERROR_WRONG_PARAMS_SIZE`), `102`
@@ -95,14 +97,39 @@ A failed call returns `nil` to SQF.
 
 ## Commands
 
-- `SimulationInfo.supported_commands` is `MOVE`, `SEARCH_AND_DESTROY` and `PATROL`.
-  `DefendZone` and `Support` are not implemented: they return `COMMAND_RESULT_FAILURE`
-  with the reason `not supported` from the server, without reaching the game.
-- `Move`/`SearchAndDestroy`/`Patrol` place a normal `"MOVE"`/`"SAD"` waypoint. A
+- `SimulationInfo.supported_commands` lists every command kind: `MOVE`,
+  `SEARCH_AND_DESTROY`, `DEFEND_ZONE`, `PATROL`, `SUPPORT` and `STOP`.
+- Every command replaces what the group was doing: its waypoints are deleted, whoever placed
+  them (Minerva, the mission or a Zeus), and a running Support ends. A command that fails
+  leaves the old orders in place.
+- `Move`/`SearchAndDestroy`/`Patrol` place normal `"MOVE"`/`"SAD"` waypoints. A
   `CommandTarget` with no `z` is placed at the surface (`addWaypoint`'s ordinary AGL
   interpretation, `0` meaning the ground at that x/y); a present `z` is honored as an
   exact ASL altitude via `addWaypoint`'s `placementRadius = -1` (see
   `fnc_executeCommand.sqf`).
+- `DefendZone` places one `"HOLD"` waypoint: the group moves there and stays until its next
+  command, so `Group.has_task` stays true. The other candidates do not hold: a `"GUARD"`
+  group leaves to meet enemies its side reports elsewhere, and `"SENTRY"` ends at the first
+  enemy seen. The group's behaviour and combat mode are not changed, since they would
+  outlast the command; whether it opens fire is up to how the mission set it. It does not
+  garrison buildings or man static weapons. The server turns a zone id into a position (see
+  [`contract.md`](contract.md)); valid ids are those of `ListLocations`.
+- `Support` sends the supporter to about 15 m from the supported group's leader with a
+  `"MOVE"` waypoint. The addon checks every 5 s, and sends it again when that leader is more
+  than 25 m from where it was at the last send. It ends when the supporter gets any other
+  command, or when either group has no living member; the supporter then still finishes the
+  leg it is on. Waypoints that a mission or a Zeus adds to a supporter are deleted by its next
+  leg: send `Stop` first. `support_type` is written to the log and otherwise ignored:
+  the supporter does not resupply, heal or repair anyone.
+- `Stop` deletes the group's waypoints and gives it a waypoint where its leader stands, which
+  deletes itself once reached (deleting waypoints alone does not halt an Arma group). That
+  waypoint may show up for a moment in `Group.waypoints`. A helicopter hovers; a plane cannot
+  stop and circles.
+- **Groups the server does not run.** A group led by a player, or run by a headless client,
+  gets its waypoints from the server as any other does, and its current waypoint is set on the
+  machine that runs it. A headless client's AI follows them. A player only sees them; the
+  command still returns `COMMAND_RESULT_SUCCESS`, which is what `Group.player_controlled`
+  warns about.
 
 ## Membership and units
 

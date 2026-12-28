@@ -26,6 +26,10 @@ GVAR(dirtyGroups) = [];
 // What fnc_pushGroup last sent per group: group netId -> [payload, time].
 // Lets it skip a group:upsert whose payload hasn't changed.
 GVAR(lastPayload) = createHashMap;
+// Running supports: supporter netId -> [supporter, supported, position the
+// supported leader had when the supporter was last sent there]. Keyed by the
+// supporter, so a group can never follow two others at once.
+GVAR(supports) = createHashMap;
 // fnc_schedulePush's push stats for the current STATS_INTERVAL window:
 // group:upsert calls made and avoided, finished cycles, and the window's start.
 GVAR(statsPushed) = 0;
@@ -96,3 +100,4 @@ addMissionEventHandler ["Ended", {["reset"] call FUNC(call);}];
 addMissionEventHandler ["MPEnded", {["reset"] call FUNC(call);}];
 
 [FUNC(schedulePush), 0, []] call CBA_fnc_addPerFrameHandler;
+[FUNC(updateSupports), SUPPORT_INTERVAL, []] call CBA_fnc_addPerFrameHandler;

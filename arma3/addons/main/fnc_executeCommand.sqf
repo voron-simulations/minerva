@@ -5,10 +5,13 @@
     see ArmaCommandSink (minerva-arma3's src/sink.rs) for the exact shape
     per type. Always ends with a command:ack.
 
-    Handles move, search_and_destroy and patrol, the kinds ArmaCommandSink
-    declares as supported; the server rejects every other kind before it gets
-    here, so the default case below is only a safety net. Add a case here and
-    the kind to the sink's list together.
+    Handles every kind ArmaCommandSink declares as supported; the server
+    rejects any other before it gets here, so the default case below is only a
+    safety net. Add a case here and the kind to the sink's list together.
+
+    Every successful case goes through fnc_clearOrders, which also ends a
+    running support, so whatever a group is told last is all it does. A case
+    that can fail must do so before that call, to leave the old orders alone.
 */
 params ["_id", "_type", "_groupId"];
 private _extra = _this select [3];
@@ -21,28 +24,6 @@ private _fnc_ack = {
 private _group = _groupId call BIS_fnc_groupFromNetId;
 if (isNull _group) exitWith {
     [_id, false, "unknown group"] call _fnc_ack;
-};
-
-// Index 0 is the group's implicit start waypoint, which fnc_pushGroup never
-// reports. It is left in place: if it were deleted, the first waypoint a
-// command adds would become index 0 and be hidden from every state push.
-private _fnc_clearWaypoints = {
-    params ["_grp"];
-    for "_i" from (count waypoints _grp) - 1 to 1 step -1 do {
-        deleteWaypoint [_grp, _i];
-    };
-};
-
-// Called once a command has added its waypoints. The engine's current
-// waypoint may still point at the start waypoint, or at an index the clear
-// removed, so the group is pointed at the command's first waypoint (index 1)
-// explicitly instead of relying on where the engine left it. Nothing to do
-// when the command added no waypoint at all.
-private _fnc_startRoute = {
-    params ["_grp"];
-    if ((count waypoints _grp) > 1) then {
-        _grp setCurrentWaypoint [_grp, 1];
-    };
 };
 
 // A CommandTarget's z arrives as [] (absent) or [z] (present), since
@@ -64,25 +45,25 @@ switch (_type) do {
         _extra params ["_x", "_y", "_zArr"];
         private _target = [_x, _y, _zArr] call _fnc_target;
         _target params ["_pos", "_radius"];
-        [_group] call _fnc_clearWaypoints;
+        [_group] call FUNC(clearOrders);
         (_group addWaypoint [_pos, _radius]) setWaypointType "MOVE";
-        [_group] call _fnc_startRoute;
+        [_group] call FUNC(startRoute);
         [_id, true] call _fnc_ack;
     };
     case "search_and_destroy": {
         _extra params ["_x", "_y", "_zArr"];
         private _target = [_x, _y, _zArr] call _fnc_target;
         _target params ["_pos", "_radius"];
-        [_group] call _fnc_clearWaypoints;
+        [_group] call FUNC(clearOrders);
         (_group addWaypoint [_pos, _radius]) setWaypointType "SAD";
-        [_group] call _fnc_startRoute;
+        [_group] call FUNC(startRoute);
         [_id, true] call _fnc_ack;
     };
     case "patrol": {
         _extra params ["_loop"];
         private _coords = _extra select [1];
         private _count = (count _coords) / 3;
-        [_group] call _fnc_clearWaypoints;
+        [_group] call FUNC(clearOrders);
         private _firstPos = [];
         private _firstRadius = 0;
         for "_i" from 0 to (_count - 1) do {
@@ -104,7 +85,50 @@ switch (_type) do {
             // whole route repeats.
             (_group addWaypoint [_firstPos, _firstRadius]) setWaypointType "CYCLE";
         };
-        [_group] call _fnc_startRoute;
+        [_group] call FUNC(startRoute);
+        [_id, true] call _fnc_ack;
+    };
+    case "defend_zone": {
+        _extra params ["_x", "_y", "_zArr"];
+        private _target = [_x, _y, _zArr] call _fnc_target;
+        _target params ["_pos", "_radius"];
+        [_group] call FUNC(clearOrders);
+        // HOLD moves the group there and never completes, so it stays until
+        // its next command. GUARD would let it leave to meet enemies reported
+        // elsewhere, and SENTRY completes at the first enemy it sees.
+        (_group addWaypoint [_pos, _radius]) setWaypointType "HOLD";
+        [_group] call FUNC(startRoute);
+        [_id, true] call _fnc_ack;
+    };
+    case "support": {
+        _extra params ["_supportedId", "_supportType"];
+        private _supported = _supportedId call BIS_fnc_groupFromNetId;
+        // The server knows the group, but it can be deleted, or lose its last
+        // member, before the next push says so.
+        if ((units _supported) findIf {alive _x} < 0) exitWith {
+            [_id, false, "supported group is gone"] call _fnc_ack;
+        };
+        // The type changes nothing yet; logged so an operator can see what a
+        // client asked for.
+        diag_log format ["[minerva] support: %1 follows %2 (type: %3)", _group, _supported, _supportType];
+        [_group, _supported] call FUNC(followGroup);
+        [_id, true] call _fnc_ack;
+    };
+    case "stop": {
+        [_group] call FUNC(clearOrders);
+        private _leader = leader _group;
+        if (!isNull _leader) then {
+            // Deleting a group's current waypoint does not stop it: it carries
+            // on to where that waypoint was. A waypoint where the leader
+            // stands does, and deletes itself so that no order is left over
+            // (the technique of CBA_fnc_clearWaypoints, which is not used
+            // because it also deletes index 0, see fnc_clearOrders). The
+            // statement runs on every machine, hence the local check.
+            private _waypoint = _group addWaypoint [getPosASL _leader, -1];
+            _waypoint setWaypointType "MOVE";
+            _waypoint setWaypointStatements ["true", "if (local this) then {deleteWaypoint [group this, 1]}"];
+            [_group] call FUNC(startRoute);
+        };
         [_id, true] call _fnc_ack;
     };
     default {

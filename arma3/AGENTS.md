@@ -19,9 +19,8 @@ directory; `cargo` commands run from the repo root, `hemtt` from here.
 - `src/sink.rs` — `ArmaCommandSink`: turns a dispatched `minerva_server::Command` into an
   `ExtensionCallback` (`context.callback_data("minerva", "command", [id, type, groupId, ...])`),
   picked up by `fnc_onCallback`/`fnc_executeCommand` on the SQF side. Its `SUPPORTED` list
-  (move, search and destroy, patrol) is what `GetSimulationInfo` advertises and all the server
-  will dispatch to it: a new command type needs a `case` in `fnc_executeCommand.sqf` and an
-  entry there.
+  is what `GetSimulationInfo` advertises and all the server will dispatch to it: a new command
+  type needs a `case` in `fnc_executeCommand.sqf` and an entry there.
 - `addons/main/` — the SQF side (CBA-macro layout, mirrors `arma3-dynops`'s `addons/main`).
   `fnc_pushGroup.sqf` builds one `group:upsert` payload per group (readiness,
   waypoints, and its full tracked-unit list together) and sends it unless it is unchanged
@@ -33,6 +32,10 @@ directory; `cargo` commands run from the repo root, `hemtt` from here.
   kill, so readiness and membership reflect it within a frame instead of up to `TICK`
   seconds later); those pushes pass `_force` so the unchanged check can't skip them.
   `fnc_pushLocations.sqf` sends the map's named places once at init.
+  `fnc_executeCommand.sqf` carries out commands; each case starts from `fnc_clearOrders.sqf`,
+  which also ends a running Support, so orders cannot pile up. A Support is a series of MOVE
+  legs that `fnc_updateSupports.sqf`, a per-frame handler, renews through
+  `fnc_followGroup.sqf`.
 
 ## `group:upsert`'s shape
 
@@ -111,6 +114,9 @@ changes are picked up with no version bump.
   trust a debug `cargo test` alone for marshalling; `validate_id` in `src/lib.rs` rejects an empty or
   `any` id in both. `BIS_fnc_netId` takes the object or group itself (`_unit call
   BIS_fnc_netId`); `[_unit] call BIS_fnc_netId` returns nil, which is what that failure was.
+- `setCurrentWaypoint` only works where the group is local, unlike `addWaypoint` and
+  `deleteWaypoint`. `fnc_startRoute.sqf` sends it to the group's owner; use that, not the
+  command itself.
 - SQF-side diagnostics use `diag_log` with a `[minerva]` prefix, not `BIS_fnc_error`: a Linux
   dedicated server has no `.rpt`, and `BIS_fnc_error`'s output isn't reliably in its console,
   which once left a failing push entirely silent. `fnc_call.sqf` logs every failed call and

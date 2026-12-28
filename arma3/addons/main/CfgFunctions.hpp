@@ -13,6 +13,10 @@ class CfgFunctions {
             PATHTO_FNC(requestGroupPush);
             PATHTO_FNC(onCallback);
             PATHTO_FNC(executeCommand);
+            PATHTO_FNC(clearOrders);
+            PATHTO_FNC(startRoute);
+            PATHTO_FNC(followGroup);
+            PATHTO_FNC(updateSupports);
         };
     };
 };
