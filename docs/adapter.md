@@ -41,6 +41,11 @@ in one frame. A turn only calls the extension if something changed:
   of the comparison.
 - **Retried on failure.** A failed call is not remembered, so the group's next turn sends it
   again.
+- **Wiped-out groups are removed.** Arma can keep a group whose members are all dead or
+  deleted. The addon removes it from the server at the next push (the next frame after a kill),
+  so clients get a `removed_id`. A group that has no member yet is not published either. If the
+  group gets a living member, for example because its player respawns, it is published again
+  under the same id.
 - A removed group's remembered payload is dropped with it, so the memory does not grow
   with every group ever created and a reused group ID is not compared against a dead group's
   payload.
@@ -49,25 +54,32 @@ in one frame. A turn only calls the extension if something changed:
   `CYCLE` is the instruction to start over, placed on the route's first point, not a
   destination. The contract has no way to say that a route repeats, so a looped patrol looks
   the same as a one-way one. `HOLD` is reported as `WAYPOINT_TYPE_GUARD`.
+- Arma keeps waypoints a group has completed. Only the current one and those after it are
+  reported, and none once the route is done. A route that repeats is always reported whole.
+- `Group.has_task` is true while a waypoint is left to complete or the group is supporting
+  another one. So a supporter that has caught up has a task but no waypoints.
 
 ## Logging
 
 The addon writes every line with `diag_log`, prefixed `[minerva]`: to the `.rpt` file where
 there is one, otherwise to the server console (journald for a Linux dedicated server under
 systemd; `journalctl -u <unit> | grep '\[minerva\]'`). It stays quiet while things work, apart
-from one stats line a minute:
+from one stats line a minute and one line per command. Groups are logged by their Minerva id only, never by name, because a
+player can give a group their own name; `ListGroups` has the name that belongs to an id:
 
 | Line | When |
 | --- | --- |
 | `[minerva] gRPC listening on <addr>` | Once, after `start` succeeded. |
 | `[minerva] init: world <worldName>, size <worldSize>, sided groups: <n>` | Once, at `postInit` after `sim:info`. Groups spawned later aren't counted, so a low `<n>` here is not an error. |
 | `[minerva] locations: <n> published, <a> of them airfields` | Once, at `postInit`. `0` is normal for a map without named places, such as VR. |
-| `[minerva] push cycle: <n> groups (of <total> total)` | When a push cycle's group count differs from the last one logged, and always for the first cycle. `<n>` is the west/east/independent/civilian groups that get pushed; `<total>` is every group, including logic groups (modules, headless clients). `0` means nothing is pushed. |
-| `[minerva] push cycle: <n> group pushes failed` | After a cycle in which `<n>` (non-zero) `group:upsert` calls failed, only if `<n>` differs from the previous cycle's count. Nothing is logged for a clean cycle, so recovery is silent. Pushes made out of band after a kill aren't counted. |
-| `[minerva] push stats: <p> pushed, <s> skipped over <c> cycles` | Every 60 s (`STATS_INTERVAL`), at the first push cycle boundary after it elapses; counts the `<c>` whole cycles since the previous line. `<p>` is the `group:upsert` calls made (failed ones included), `<s>` the ones avoided as unchanged, so `<p>` + `<s>` is the groups pushed per cycle summed over the `<c>` cycles. Out-of-band pushes after a kill aren't counted. Compare `<s>` with `<p>` to see what dirty-only pushing saves. |
-| `[minerva] support: <a> follows <b> (type: <support_type>)` | When a Support command is carried out. `<a>` and `<b>` are group names. |
+| `[minerva] push cycle: <n> groups (of <total> total)` | When a push cycle's group count differs from the last one logged, and always for the first cycle. `<n>` is the west/east/independent/civilian groups, including any without a living member, which are not published; `<total>` is every group, including logic groups (modules, headless clients). `0` means nothing is pushed. |
+| `[minerva] push cycle: <n> group pushes failed` | After a cycle in which `<n>` (non-zero) `group:upsert` or `group:remove` calls failed, only if `<n>` differs from the previous cycle's count. Nothing is logged for a clean cycle, so recovery is silent. Pushes made out of band after a kill aren't counted. |
+| `[minerva] push stats: <p> pushed, <s> skipped over <c> cycles` | Every 60 s (`STATS_INTERVAL`), at the first push cycle boundary after it elapses; counts the `<c>` whole cycles since the previous line. `<p>` is the `group:upsert` and `group:remove` calls made (failed ones included), `<s>` the turns that needed no call: the group is unchanged, or has no living member and is already removed, so `<p>` + `<s>` is the groups pushed per cycle summed over the `<c>` cycles. Out-of-band pushes after a kill aren't counted. Compare `<s>` with `<p>` to see what dirty-only pushing saves. |
+| `[minerva] command: <kind> for <id>: ok` | Every command the addon carried out. `<kind>` is `move`, `search_and_destroy`, `defend_zone`, `patrol`, `support` or `stop`, and `<id>` the group's Minerva id. |
+| `[minerva] command: <kind> for <id>: failed, <reason>` | Every command the addon refused. Commands the server refuses itself (an unknown group or zone, an unsupported kind) never reach the addon and are not logged. |
+| `[minerva] support: <a> follows <b> (type: <support_type>)` | When a Support command is carried out. `<a>` and `<b>` are group ids. |
 | `[minerva] support: <a> stopped following <b>: a group is gone` | When a Support ends because either group has no living member. Not logged when another command ends it. |
-| `[minerva] call '<function>' failed: errcode <e> (<name>), retcode <r>, result: <text>, args: <args>` | Every failed extension call, the cause behind the failure count above. `<args>` is the call's arguments as SQF serialized them (`str`), cut off at 400 characters. Not throttled: a call that always fails logs once per attempt, i.e. up to once per group per second for `group:upsert`. |
+| `[minerva] call '<function>' failed: errcode <e> (<name>), retcode <r>, result: <text>, args: <args>` | Every failed extension call, the cause behind the failure count above. `<args>` is the call's arguments as SQF serialized them (`str`), cut off at 400 characters, with the group name in a `group:upsert` replaced by `<redacted>`. Not throttled: a call that always fails logs once per attempt, i.e. up to once per group per second for `group:upsert`. |
 
 `<e>` is the engine's error code: `101` (`SYNTAX_ERROR_WRONG_PARAMS_SIZE`), `102`
 (`SYNTAX_ERROR_WRONG_PARAMS_TYPE`) and `201` (`PARAMS_ERROR_TOO_MANY_ARGS`) are named, any
@@ -100,7 +112,7 @@ A failed call returns `nil` to SQF.
 - `ammo_state` is always `1`: there's no generic "ammo fraction" command for a mixed
   group, so no ammo model exists yet.
 - `fuel_state` averages `fuel` over tracked vehicles (`1` if there are none) and
-  `health_state` averages `1 - damage` over every tracked unit (`1` if there are none); a
+  `health_state` averages `1 - damage` over every tracked unit; a
   wrecked vehicle with an unhurt crew pulls the group's health down, not just its fuel.
 - `UnitState.loadout` is never populated.
 
@@ -111,6 +123,8 @@ A failed call returns `nil` to SQF.
 - Every command replaces what the group was doing: its waypoints are deleted, whoever placed
   them (Minerva, the mission or a Zeus), and a running Support ends. A command that fails
   leaves the old orders in place.
+- A command for a group with no living member fails with `group has no living member`, or with
+  the server's `unknown group` once the group has been removed.
 - `COMMAND_RESULT_SUCCESS` means the addon found the group and placed the order's waypoints.
   Arma does not say whether a group accepts a waypoint, so there is no engine acknowledgement
   behind it.
@@ -141,10 +155,17 @@ A failed call returns `nil` to SQF.
   leg it is on. Waypoints that a mission or a Zeus adds to a supporter are deleted by its next
   leg: send `Stop` first. `support_type` is written to the log and otherwise ignored:
   the supporter does not resupply, heal or repair anyone.
-- `Stop` deletes the group's waypoints and gives it a waypoint where its leader stands, which
-  deletes itself once reached (deleting waypoints alone does not halt an Arma group). That
-  waypoint may show up for a moment in `Group.waypoints`. A helicopter hovers; a plane cannot
-  stop and circles.
+- `Stop` deletes the group's waypoints and gives it a `"HOLD"` waypoint where its leader is
+  (deleting waypoints alone does not halt an Arma group). It stays until the next command deletes
+  it, so the group has a place to stay at and to return to. It is not reported: a stopped group
+  has no `waypoints` and no task, though a player or a Zeus can see it on the map. A waypoint that
+  a mission adds behind it is reported but does not start, since a `"HOLD"` never completes.
+- **`Stop` is not a guarantee.** A group that is not in contact is expected to halt within
+  seconds; a moving vehicle overshoots and may come back to the spot, a helicopter is expected to
+  hover, and a plane cannot stop and circles. `Stop` does not change the group's rules of
+  engagement, so AI that knows of an enemy may still fire, manoeuvre or go after it, attack
+  helicopters above all. A client must not take SUCCESS as "out of danger": to get a group away
+  from an enemy, send it a `Move`.
 - **Groups the server does not run.** A group led by a player, or run by a headless client,
   gets its waypoints from the server as any other does, and its current waypoint is set on the
   machine that runs it. A headless client's AI follows them. A player only sees them; the
@@ -163,7 +184,8 @@ A failed call returns `nil` to SQF.
   SQF alone).
 - `SimulationInfo.engine` is always `arma3`. The extension sets it, so `sim:info`'s SQF
   arguments are unchanged and a mission cannot misreport it.
-- Boats and ships are reported as `UNIT_CATEGORY_VEHICLE`, not `UNIT_CATEGORY_SHIP`.
+- Anything of Arma's `Ship` class, which includes boats and swimmer delivery vehicles, is
+  reported as `UNIT_CATEGORY_SHIP`.
 - A crewed vehicle is reported as a single unit belonging to one deterministic owning
   group (the group of the first real crew seat -- driver, then commander/gunner/turrets),
   not one unit per crew member and not shared between the crew's group and any group

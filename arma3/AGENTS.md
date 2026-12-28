@@ -32,6 +32,7 @@ directory; `cargo` commands run from the repo root, `hemtt` from here.
   kill, so readiness and membership reflect it within a frame instead of up to `TICK`
   seconds later); those pushes pass `_force` so the unchanged check can't skip them.
   `fnc_pushLocations.sqf` sends the map's named places once at init.
+  `fnc_hasLivingMember.sqf` is the test for a group that can still take orders.
   `fnc_targetPosition.sqf` picks the height for a target that came without one.
   `fnc_executeCommand.sqf` carries out commands; each case starts from `fnc_clearOrders.sqf`,
   which also ends a running Support, so orders cannot pile up. A Support is a series of MOVE
@@ -41,8 +42,15 @@ directory; `cargo` commands run from the repo root, `hemtt` from here.
 ## `group:upsert`'s shape
 
 ```
-["group:upsert", [id, side, name, playerControlled, [fuel, ammo, health], hasTask, waypoints, units]] call FUNC(call);
+["group:upsert", [id, side, name, playerControlled, [fuel, ammo, health], supporting, currentWaypoint, waypoints, units]] call FUNC(call);
 ```
+
+`waypoints` is `[[type, posASL], ...]`: every waypoint but the implicit index 0, completed ones
+included, with `currentWaypoint` as the engine counts it (from index 0). `orders_from_route` in
+`src/convert.rs` derives `has_task` and the waypoints to report from these, because Rust can be
+tested and SQF cannot. The type is `waypointType`, except `STOP` for the `HOLD` that a Stop leaves
+(recognized by its waypoint name), which is not reported.
+
 
 `units` is `[[id, kind, type, posASL, dir, velocity, damage], ...]` -- no `group_id` per
 unit: the server fills it in from the containing group
@@ -51,8 +59,9 @@ group it's actually in. It's the group's *complete* current membership: any unit
 previously reported under this group but missing from this call's list is dropped, and
 `fnc_pushGroup.sqf` builds it from `units _group` filtered to `alive` (a unit that died
 this tick is dropped here too, not upserted one last time -- `unit:remove` already
-reported it immediately). A crewed vehicle's whole crew maps to one `VEHICLE`/`HELICOPTER`/
-`PLANE` entry (see `fnc_vehicleOwner.sqf`), not one entry per crewman. `XEH_postInit.sqf`'s
+reported it immediately). A group left with no living member is not upserted at all: the addon
+calls `group:remove` once, and upserts it again if it regains one. A crewed vehicle's whole crew maps to one `VEHICLE`/`HELICOPTER`/
+`PLANE`/`SHIP` entry (see `fnc_vehicleOwner.sqf`), not one entry per crewman. `XEH_postInit.sqf`'s
 `EntityKilled` handler re-derives a killed crew member's vehicle's owner and dirties that
 group too, since a kill can hand the vehicle to another group's surviving crew.
 
@@ -122,8 +131,10 @@ changes are picked up with no version bump.
   dedicated server has no `.rpt`, and `BIS_fnc_error`'s output isn't reliably in its console,
   which once left a failing push entirely silent. `fnc_call.sqf` logs every failed call and
   returns `nil`, so a caller that needs to know checks `isNil` on the result
-  (`fnc_pushGroup.sqf` returns it as is, or `true` when it skipped an unchanged group;
+  (`fnc_pushGroup.sqf` returns it as is, or `true` when it had no call to make;
   `fnc_schedulePush.sqf` counts the nils per cycle and logs the `true`s as skipped).
+  Never log a group's or unit's name, nor the group or object itself, which prints it: log the
+  netId. A player can name a group after themselves.
   Keep new log lines quiet in the steady state (log changes, not every frame) and list them
   in `../docs/adapter.md`'s Logging section.
 

@@ -18,12 +18,24 @@ private _extra = _this select [3];
 
 private _fnc_ack = {
     params ["_id", "_ok", ["_reason", ""]];
+    // The only trace of who was ordered to do what: the server logs nothing.
+    // By id, as in every log line: a group prints as its name, which a player
+    // can set to their own.
+    diag_log format [
+        "[minerva] command: %1 for %2: %3",
+        _type, _groupId, ["failed, " + _reason, "ok"] select _ok
+    ];
     ["command:ack", [_id, _ok, _reason]] call FUNC(call);
 };
 
 private _group = _groupId call BIS_fnc_groupFromNetId;
 if (isNull _group) exitWith {
     [_id, false, "unknown group"] call _fnc_ack;
+};
+// fnc_pushGroup removes such a group from the server, but a command can arrive
+// before the push that does.
+if !([_group] call FUNC(hasLivingMember)) exitWith {
+    [_id, false, "group has no living member"] call _fnc_ack;
 };
 
 // A CommandTarget's z arrives as [] (absent) or [z] (present), since
@@ -104,30 +116,31 @@ switch (_type) do {
         private _supported = _supportedId call BIS_fnc_groupFromNetId;
         // The server knows the group, but it can be deleted, or lose its last
         // member, before the next push says so.
-        if ((units _supported) findIf {alive _x} < 0) exitWith {
+        if !([_supported] call FUNC(hasLivingMember)) exitWith {
             [_id, false, "supported group is gone"] call _fnc_ack;
         };
         // The type changes nothing yet; logged so an operator can see what a
         // client asked for.
-        diag_log format ["[minerva] support: %1 follows %2 (type: %3)", _group, _supported, _supportType];
+        diag_log format ["[minerva] support: %1 follows %2 (type: %3)", _groupId, _supportedId, _supportType];
         [_group, _supported] call FUNC(followGroup);
         [_id, true] call _fnc_ack;
     };
     case "stop": {
         [_group] call FUNC(clearOrders);
-        private _leader = leader _group;
-        if (!isNull _leader) then {
-            // Deleting a group's current waypoint does not stop it: it carries
-            // on to where that waypoint was. A waypoint where the leader
-            // stands does, and deletes itself so that no order is left over
-            // (the technique of CBA_fnc_clearWaypoints, which is not used
-            // because it also deletes index 0, see fnc_clearOrders). The
-            // statement runs on every machine, hence the local check.
-            private _waypoint = _group addWaypoint [getPosASL _leader, -1];
-            _waypoint setWaypointType "MOVE";
-            _waypoint setWaypointStatements ["true", "if (local this) then {deleteWaypoint [group this, 1]}"];
-            [_group] call FUNC(startRoute);
+        // The leader can be dead for a moment, before the group has a new one.
+        private _anchor = leader _group;
+        if (!alive _anchor) then {
+            _anchor = (units _group) select ((units _group) findIf {alive _x});
         };
+        // Deleting a group's current waypoint does not stop it: it carries on
+        // to where that waypoint was. A waypoint where the leader stands does.
+        // It is a HOLD, which never completes, because a group left without a
+        // waypoint has nothing to keep it from going after an enemy. It does
+        // not touch the rules of engagement, and goes with the next command's
+        // fnc_clearOrders; doStop would need a doFollow from every command.
+        // The name lets fnc_pushGroup report the group as having no orders.
+        (_group addWaypoint [getPosASL _anchor, -1, -1, STOP_WAYPOINT_NAME]) setWaypointType "HOLD";
+        [_group] call FUNC(startRoute);
         [_id, true] call _fnc_ack;
     };
     default {

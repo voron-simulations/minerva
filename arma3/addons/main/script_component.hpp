@@ -25,6 +25,15 @@
 #define SUPPORT_RETARGET 25
 #define SUPPORT_STANDOFF 15
 
+// Name of the waypoint a Stop leaves (fnc_executeCommand), by which
+// fnc_pushGroup tells it from a HOLD that someone ordered. A property of the
+// waypoint itself, so it cannot outlive it.
+#define STOP_WAYPOINT_NAME QGVAR(stop)
+
+// Where the group's name is in the group:upsert arguments (fnc_pushGroup), for
+// fnc_call to keep it out of the log. Change the two together.
+#define UPSERT_NAME_INDEX 2
+
 // Targets without an altitude (fnc_targetPosition). Height in meters above what
 // is below it from which an aircraft counts as flying rather than landed, and
 // the lowest height above the surface a flying one is sent to: the engine's

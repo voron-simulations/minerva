@@ -11,13 +11,17 @@
     bypasses the comparison, for pushes that exist because something just
     changed (a kill) and must reach the server whatever the comparison says.
 
+    A group with no living member is removed from the server instead, once: it
+    can go on existing, but there is nothing to report or to command. It is
+    upserted again if it gets a living member, e.g. a player who respawned.
+
     IDs are `x call BIS_fnc_netId`, stable across save/load and correct
     in both SP and MP (unlike the native `netId` command). It takes the
     object or group itself: wrapped in an array (`[x] call ...`) it returns
     nil, and a nil id is not a usable string argument for the extension.
 
-    Returns `true` when the push was skipped as unchanged, otherwise the
-    "group:upsert" call's result, which is nil if the call failed (fnc_call
+    Returns `true` when no call was needed, otherwise the "group:upsert" or
+    "group:remove" call's result, which is nil if the call failed (fnc_call
     has already logged why). Skipping must not return nil, or
     fnc_schedulePush would count it as a failure; it tells the two apart by
     `true`, a boolean that callExtension's text result never is.
@@ -25,8 +29,9 @@
 params ["_group", ["_force", false, [false]]];
 
 private _fnc_avg = {
-    params ["_values", ["_default", 1]];
-    if (_values isEqualTo []) exitWith {_default};
+    params ["_values"];
+    // Only the fuel average can be empty, for a group with no vehicle.
+    if (_values isEqualTo []) exitWith {1};
     private _sum = 0;
     {_sum = _sum + _x} forEach _values;
     _sum / (count _values);
@@ -56,35 +61,6 @@ private _fnc_damage = {
 };
 
 private _groupId = _group call BIS_fnc_netId;
-
-// Every group's `waypoints` starts with index 0, an implicit MOVE waypoint
-// at its spawn position that exists even when nothing was ever placed.
-// Reporting it would show each idle group as ordered to its own spawn point,
-// so it is skipped here; `_allWaypoints` keeps it for the _hasTask count below.
-private _allWaypoints = waypoints _group;
-private _waypoints = [];
-{
-    if ((_x select 1) > 0) then {
-        // waypointType already returns a plain string; str() would add a
-        // second layer of quoting that never matches convert::waypoint_type_from_str.
-        // waypointPosition is always AGL regardless of how the waypoint was
-        // placed; convert to ASL to match the protocol's positions (and
-        // fnc_executeCommand.sqf's addWaypoint, which expects ASL back).
-        _waypoints pushBack [
-            waypointType _x,
-            [AGLToASL (waypointPosition _x), QUANT_POS_PER_M] call _fnc_quantizeVec
-        ];
-    };
-} forEach _allWaypoints;
-
-// No generic "ammo fraction" command exists for a mixed group; report
-// full until a real ammo model is built.
-private _ammoState = 1;
-// Completed waypoints stay in `waypoints _group`; once the last one is
-// done currentWaypoint moves one past the end, so only that means idle.
-// currentWaypoint indexes the full list including the implicit index 0, so
-// this compares against `_allWaypoints`, not the trimmed `_waypoints`.
-private _hasTask = (currentWaypoint _group) < (count _allWaypoints);
 
 // `units _group` gives the group's members, which for a crewed vehicle
 // are the crew (persons), not the vehicle -- report the vehicle itself
@@ -122,6 +98,44 @@ private _trackedUnits = [];
     };
 } forEach (units _group);
 
+// Every living member puts an entry in _trackedUnits, itself or its vehicle, so
+// empty means none is left.
+private _isWipedOut = _trackedUnits isEqualTo [];
+// Never sent, or already removed: the server does not have it.
+if (_isWipedOut && {!(_groupId in GVAR(lastPayload))}) exitWith {true};
+if (_isWipedOut) exitWith {
+    private _removed = ["group:remove", [_groupId]] call FUNC(call);
+    // Still remembered after a failure, so that the next turn tries again.
+    if (isNil "_removed") then {nil} else {
+        GVAR(lastPayload) deleteAt _groupId;
+        _removed
+    };
+};
+
+// Every group's `waypoints` starts with index 0, an implicit MOVE waypoint
+// at its spawn position that exists even when nothing was ever placed.
+// Reporting it would show each idle group as ordered to its own spawn point,
+// so it is skipped here. The rest is sent whole, completed waypoints
+// included, with currentWaypoint: convert.rs works out what is still to do.
+private _waypoints = [];
+{
+    if ((_x select 1) > 0) then {
+        // waypointType already returns a plain string; str() would add a
+        // second layer of quoting that never matches convert.rs's route_step.
+        // waypointPosition is always AGL regardless of how the waypoint was
+        // placed; convert to ASL to match the protocol's positions (and
+        // fnc_executeCommand.sqf's addWaypoint, which expects ASL back).
+        _waypoints pushBack [
+            [waypointType _x, "STOP"] select ((waypointName _x) isEqualTo STOP_WAYPOINT_NAME),
+            [AGLToASL (waypointPosition _x), QUANT_POS_PER_M] call _fnc_quantizeVec
+        ];
+    };
+} forEach (waypoints _group);
+
+// No generic "ammo fraction" command exists for a mixed group; report
+// full until a real ammo model is built.
+private _ammoState = 1;
+
 // Fuel and health are over the same entities as the unit records below,
 // so a wrecked tank with an unhurt crew doesn't report a healthy group,
 // and a ride in another group's vehicle doesn't count as this one's fuel.
@@ -129,11 +143,8 @@ private _fuelState = [
     [_trackedUnits select {!(_x isKindOf "Man")} apply {fuel _x}] call _fnc_avg,
     QUANT_STATE_PER_UNIT
 ] call _fnc_quantize;
-// Average damage defaults to 0 (not _fnc_avg's 1): a group with no tracked
-// units has nothing damaged, and the default 1 would report it as health 0,
-// i.e. destroyed, for a group that simply has no living members to average.
 private _healthState = [
-    1 - ([_trackedUnits apply {_x call _fnc_damage}, 0] call _fnc_avg),
+    1 - ([_trackedUnits apply {_x call _fnc_damage}] call _fnc_avg),
     QUANT_STATE_PER_UNIT
 ] call _fnc_quantize;
 
@@ -149,7 +160,11 @@ private _units = _trackedUnits apply {
         if (_unit isKindOf "Plane") then {
             _kind = "PLANE";
         } else {
-            if (_unit isKindOf "AllVehicles" && {!(_unit isKindOf "Man")}) then {_kind = "VEHICLE"};
+            if (_unit isKindOf "Ship") then {
+                _kind = "SHIP";
+            } else {
+                if (_unit isKindOf "AllVehicles" && {!(_unit isKindOf "Man")}) then {_kind = "VEHICLE"};
+            };
         };
     };
     [
@@ -168,12 +183,14 @@ private _units = _trackedUnits apply {
 private _args = [
     _groupId,
     str (side _group),
-    groupId _group,
+    groupId _group, // at UPSERT_NAME_INDEX
     // Only the leader counts: waypoints are the leader's to follow, and a
     // player who is an ordinary member does not stop an AI leader from doing so.
     isPlayer (leader _group),
     [_fuelState, _ammoState, _healthState],
-    _hasTask,
+    // A supporter that has caught up has no waypoint left until its next leg.
+    _groupId in GVAR(supports),
+    currentWaypoint _group,
     _waypoints,
     _units
 ];

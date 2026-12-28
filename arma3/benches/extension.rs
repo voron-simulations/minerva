@@ -55,6 +55,7 @@ fn bench_group_upsert(c: &mut Criterion) {
                 "false".to_string(),
                 "[1,1,1]".to_string(),
                 "false".to_string(),
+                "1".to_string(),
                 "[]".to_string(),
                 units.clone(),
             ];

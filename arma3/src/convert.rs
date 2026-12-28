@@ -17,20 +17,75 @@ pub fn unit_category_from_str(kind: &str) -> proto::UnitCategory {
     match kind {
         "INFANTRY" => proto::UnitCategory::Infantry,
         "VEHICLE" => proto::UnitCategory::Vehicle,
+        "SHIP" => proto::UnitCategory::Ship,
         "PLANE" => proto::UnitCategory::Plane,
         "HELICOPTER" => proto::UnitCategory::Helicopter,
         _ => proto::UnitCategory::Unspecified,
     }
 }
 
-/// `None` for `CYCLE`: it is not a place the group is sent to but the marker
-/// that makes a patrol repeat, sitting on top of the route's first point, so
-/// reporting it would draw a destination that does not exist.
-pub fn waypoint_from_parts(waypoint_type: &str, position: [f64; 3]) -> Option<proto::Waypoint> {
-    (waypoint_type != "CYCLE").then(|| proto::Waypoint {
-        r#type: waypoint_type_from_str(waypoint_type) as i32,
-        position: Some(position_from_asl(position)),
-    })
+/// One entry of a group's route as SQF sends it.
+enum RouteStep {
+    /// A place the group is sent to.
+    Destination(proto::Waypoint),
+    /// The marker that makes a patrol repeat. It sits on top of the route's
+    /// first point, so reporting it would draw a destination that does not exist.
+    Cycle,
+    /// What `fnc_executeCommand.sqf`'s "stop" leaves behind to hold the group
+    /// in place. It is the absence of orders, not one to report.
+    Stop,
+}
+
+fn route_step((waypoint_type, position): (String, [f64; 3])) -> RouteStep {
+    match waypoint_type.as_str() {
+        "CYCLE" => RouteStep::Cycle,
+        "STOP" => RouteStep::Stop,
+        destination => RouteStep::Destination(proto::Waypoint {
+            r#type: waypoint_type_from_str(destination) as i32,
+            position: Some(position_from_asl(position)),
+        }),
+    }
+}
+
+/// What a group still has to do, as the protocol reports it.
+#[derive(Debug, Default, PartialEq)]
+pub struct Orders {
+    pub has_task: bool,
+    pub waypoints: Vec<proto::Waypoint>,
+}
+
+/// `route` is the group's waypoints from Arma index 1 on (index 0 is an
+/// implicit start waypoint that SQF leaves out), and `current` is
+/// `currentWaypoint`, which counts index 0. Arma keeps completed waypoints and
+/// moves `current` past the last one when the route is done, so what comes
+/// before `current` is history, except on a route that repeats.
+///
+/// A supporter that has caught up has no waypoint left but is still under
+/// orders, hence `is_supporting`.
+pub fn orders_from_route(
+    is_supporting: bool,
+    current: i64,
+    route: Vec<(String, [f64; 3])>,
+) -> Orders {
+    let completed = usize::try_from(current - 1).unwrap_or(0);
+    let steps: Vec<RouteStep> = route.into_iter().map(route_step).collect();
+    let pending = || steps.iter().skip(completed);
+
+    let has_task = is_supporting || pending().any(|step| !matches!(step, RouteStep::Stop));
+    let repeats = pending().any(|step| matches!(step, RouteStep::Cycle));
+    let first_reported = if repeats { 0 } else { completed };
+    let waypoints = steps
+        .into_iter()
+        .skip(first_reported)
+        .filter_map(|step| match step {
+            RouteStep::Destination(waypoint) => Some(waypoint),
+            RouteStep::Cycle | RouteStep::Stop => None,
+        })
+        .collect();
+    Orders {
+        has_task,
+        waypoints,
+    }
 }
 
 fn waypoint_type_from_str(waypoint_type: &str) -> proto::WaypointType {
@@ -170,24 +225,84 @@ mod tests {
             unit_category_from_str("INFANTRY"),
             proto::UnitCategory::Infantry
         );
+        assert_eq!(unit_category_from_str("SHIP"), proto::UnitCategory::Ship);
         assert_eq!(
             unit_category_from_str("SUBMARINE"),
             proto::UnitCategory::Unspecified
         );
     }
 
+    /// A route whose waypoints are told apart by their x: 1.0, 2.0, ...
+    fn route(types: &[&str]) -> Vec<(String, [f64; 3])> {
+        (1..)
+            .zip(types)
+            .map(|(x, waypoint_type)| (waypoint_type.to_string(), [f64::from(x), 0.0, 0.0]))
+            .collect()
+    }
+
+    fn orders(is_supporting: bool, current: i64, types: &[&str]) -> (bool, Vec<f64>) {
+        let orders = orders_from_route(is_supporting, current, route(types));
+        let xs = orders
+            .waypoints
+            .iter()
+            .filter_map(|waypoint| waypoint.position.map(|position| position.x))
+            .collect();
+        (orders.has_task, xs)
+    }
+
     #[test]
-    fn waypoint_from_parts_maps_types_and_omits_cycle() {
-        let mapped = |waypoint_type| {
-            waypoint_from_parts(waypoint_type, [1.0, 2.0, 3.0]).map(|waypoint| waypoint.r#type())
-        };
-        assert_eq!(mapped("MOVE"), Some(proto::WaypointType::Move));
-        assert_eq!(mapped("SAD"), Some(proto::WaypointType::Attack));
-        assert_eq!(mapped("GUARD"), Some(proto::WaypointType::Guard));
-        assert_eq!(mapped("HOLD"), Some(proto::WaypointType::Guard));
-        assert_eq!(mapped("LOITER"), Some(proto::WaypointType::Loiter));
-        assert_eq!(mapped("GETIN"), Some(proto::WaypointType::Unspecified));
-        assert_eq!(mapped("CYCLE"), None);
+    fn waypoint_types_are_mapped() {
+        for (arma, expected) in [
+            ("MOVE", proto::WaypointType::Move),
+            ("SAD", proto::WaypointType::Attack),
+            ("GUARD", proto::WaypointType::Guard),
+            ("HOLD", proto::WaypointType::Guard),
+            ("LOITER", proto::WaypointType::Loiter),
+            ("GETIN", proto::WaypointType::Unspecified),
+        ] {
+            let orders = orders_from_route(false, 1, route(&[arma]));
+            let types: Vec<_> = orders.waypoints.iter().map(|w| w.r#type()).collect();
+            assert_eq!(types, vec![expected], "{arma}");
+        }
+    }
+
+    #[test]
+    fn completed_waypoints_are_not_reported() {
+        let patrol = ["MOVE", "MOVE", "MOVE"];
+        assert_eq!(orders(false, 1, &patrol), (true, vec![1.0, 2.0, 3.0]));
+        assert_eq!(orders(false, 3, &patrol), (true, vec![3.0]));
+        assert_eq!(orders(false, 4, &patrol), (false, vec![]));
+    }
+
+    #[test]
+    fn odd_waypoint_indices_are_tolerated() {
+        // 0 is the implicit start waypoint: everything is still ahead. An index
+        // far past the end can be seen just after waypoints were deleted.
+        assert_eq!(orders(false, 0, &["MOVE"]), (true, vec![1.0]));
+        assert_eq!(orders(false, -1, &["MOVE"]), (true, vec![1.0]));
+        assert_eq!(orders(false, 9, &["MOVE"]), (false, vec![]));
+        assert_eq!(orders(false, 0, &[]), (false, vec![]));
+    }
+
+    #[test]
+    fn looped_route_stays_whole() {
+        let looped = ["MOVE", "MOVE", "CYCLE"];
+        for current in 1..=3 {
+            assert_eq!(orders(false, current, &looped), (true, vec![1.0, 2.0]));
+        }
+    }
+
+    #[test]
+    fn stopped_group_is_idle() {
+        assert_eq!(orders(false, 1, &["STOP"]), (false, vec![]));
+        // Something the mission queued behind it is still an order.
+        assert_eq!(orders(false, 1, &["STOP", "MOVE"]), (true, vec![2.0]));
+    }
+
+    #[test]
+    fn support_is_a_task_even_with_no_leg_left() {
+        assert_eq!(orders(true, 2, &["MOVE"]), (true, vec![]));
+        assert_eq!(orders(true, 1, &["MOVE"]), (true, vec![1.0]));
     }
 
     #[test]
