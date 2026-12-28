@@ -1,0 +1,160 @@
+name: Build DCS package
+
+on:
+  workflow_call:
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+  # A stock Lua to load the module into, as there is no DCS here.
+  LUA_VERSION: 5.1.5
+  LUA_SHA256: 2640fc56a795f29d28ef15e13c34a47e223960b0240e8cb0a82d9b0738695333
+  PESTER_VERSION: 5.7.1
+
+jobs:
+  package:
+    name: Build and test package (Windows x64)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          components: clippy
+
+      - name: Init Cargo cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          add-job-id-key: false
+          cache-targets: false
+
+      - name: Setup sccache
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+
+      # vcvars sets INCLUDE and LIB, which cl needs; lib and dumpbin come along.
+      - name: Find the Microsoft build tools
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vcvars = & $vswhere -latest -products * -find 'VC\Auxiliary\Build\vcvars64.bat' | Select-Object -First 1
+          if (-not $vcvars) { throw 'vcvars64.bat not found' }
+          "VCVARS=$vcvars" >> $env:GITHUB_ENV
+
+      # Without these variables mlua links to lua51.dll, which DCS does not have.
+      - name: Make the import library for lua.dll
+        shell: cmd
+        run: |
+          call "%VCVARS%" || exit /b 1
+          mkdir "%RUNNER_TEMP%\import" || exit /b 1
+          lib /nologo /machine:x64 /def:dcs\module\lua.def "/out:%RUNNER_TEMP%\import\lua.lib" || exit /b 1
+          >>"%GITHUB_ENV%" echo LUA_LIB=%RUNNER_TEMP%\import
+          >>"%GITHUB_ENV%" echo LUA_LIB_NAME=lua
+
+      # Linux never compiles the code that is specific to Windows.
+      - name: Run Clippy
+        env:
+          RUSTC_WRAPPER: sccache
+          SCCACHE_GHA_ENABLED: "true"
+        run: cargo clippy --release -p minerva-dcs-module --all-targets -- -D warnings
+
+      - name: Build
+        env:
+          RUSTC_WRAPPER: sccache
+          SCCACHE_GHA_ENABLED: "true"
+        run: cargo build --release -p minerva-dcs-module
+
+      - name: List imports and exports
+        shell: cmd
+        run: |
+          call "%VCVARS%" || exit /b 1
+          dumpbin /nologo /imports /exports target\release\minerva_dcs.dll > "%RUNNER_TEMP%\symbols.txt" || exit /b 1
+
+      - name: Check that Lua comes from lua.dll only
+        run: |
+          $library = $null
+          $lua = foreach ($line in Get-Content "$env:RUNNER_TEMP\symbols.txt") {
+              if ($line -match '^\s{4}(\S+\.dll)\s*$') { $library = $Matches[1]; "library $library" | Out-Host }
+              elseif ($library -and $line -match '^\s+[0-9A-F]+ (lua\w*)\s*$') {
+                  [pscustomobject] @{ Library = $library; Name = $Matches[1] }
+              }
+          }
+          $lua | Format-Table | Out-Host
+          if (-not $lua) { throw 'no Lua functions imported' }
+          if ($lua.Library -cne 'lua.dll') { throw 'Lua functions imported from another library than lua.dll' }
+          if (Select-String -Quiet -Pattern '^\s{4}lua(?!\.dll\s*$).*\.dll\s*$' "$env:RUNNER_TEMP\symbols.txt") {
+              throw 'another Lua library is imported'
+          }
+          if (-not (Select-String -Quiet -Pattern '\bluaopen_minerva_dcs\b' "$env:RUNNER_TEMP\symbols.txt")) {
+              throw 'luaopen_minerva_dcs is not exported'
+          }
+
+      - name: Assemble package
+        run: |
+          $package = New-Item -ItemType Directory "$env:RUNNER_TEMP\package"
+          Copy-Item target\release\minerva_dcs.dll, dcs\lua\*.lua, dcs\package\*.*, LICENSE $package
+          $expected = 'install.ps1', 'LICENSE', 'minerva_dcs.dll', 'minerva-config.lua', 'minerva-hook.lua',
+              'minerva-mission.lua', 'README.md'
+          $names = (Get-ChildItem -Recurse $package).Name
+          if (Compare-Object $names $expected) { throw "unexpected content: $names" }
+
+      # `powershell` is Windows PowerShell 5.1, which is what users have.
+      - name: Test the installer
+        shell: powershell
+        run: |
+          Install-Module Pester -RequiredVersion $env:PESTER_VERSION -Scope CurrentUser -Force -SkipPublisherCheck
+          Import-Module Pester -RequiredVersion $env:PESTER_VERSION
+          $configuration = New-PesterConfiguration
+          $configuration.Run.Path = 'dcs\package\tests'
+          $configuration.Run.Exit = $true
+          $configuration.Output.Verbosity = 'Detailed'
+          Invoke-Pester -Configuration $configuration
+
+      - name: Download Lua
+        shell: bash
+        run: |
+          cd "$(cygpath "$RUNNER_TEMP")"
+          curl -fsSL --retry 3 "https://www.lua.org/ftp/lua-$LUA_VERSION.tar.gz" -o lua.tar.gz
+          echo "$LUA_SHA256  lua.tar.gz" | sha256sum --check
+          tar -xzf lua.tar.gz
+
+      - name: Build Lua as lua.dll
+        shell: cmd
+        run: |
+          call "%VCVARS%" || exit /b 1
+          cd /d "%RUNNER_TEMP%\lua-%LUA_VERSION%\src" || exit /b 1
+          del lua.c luac.c print.c || exit /b 1
+          cl /nologo /O2 /MD /LD /DLUA_BUILD_AS_DLL /D_CRT_SECURE_NO_WARNINGS *.c /Fe:lua.dll || exit /b 1
+
+      # The folders are made up, but the installation is what a user would get.
+      - name: Install into a made-up DCS
+        shell: powershell
+        run: |
+          $scripts = New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\DCS World\Scripts"
+          Copy-Item dcs\package\tests\MissionScripting.lua $scripts
+          $null = New-Item "$scripts\ScriptingSystem.lua"
+          $saved = New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\Saved Games\DCS"
+          $folders = @{ DcsPath = "$env:RUNNER_TEMP\DCS World"; SavedGamesPath = $saved.FullName }
+          & "$env:RUNNER_TEMP\package\install.ps1" @folders
+          & "$env:RUNNER_TEMP\package\install.ps1" @folders -Verify
+
+      - name: Load the installed package
+        env:
+          RUSTC_WRAPPER: sccache
+          SCCACHE_GHA_ENABLED: "true"
+          MINERVA_TEST_LUA: ${{ runner.temp }}\lua-${{ env.LUA_VERSION }}\src\lua.dll
+          MINERVA_TEST_DCS: ${{ runner.temp }}\DCS World
+          MINERVA_TEST_SAVED_GAMES: ${{ runner.temp }}\Saved Games\DCS
+        run: cargo test --release -p minerva-dcs-module --test loader -- --ignored --nocapture
+
+      # "Experimental" because it has never run in DCS. Uploading the folder makes
+      # GitHub zip it as minerva-dcs-experimental.zip.
+      - name: Upload package
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: minerva-dcs-experimental
+          path: ${{ runner.temp }}\package
+          if-no-files-found: error

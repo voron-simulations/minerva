@@ -316,3 +316,10 @@ jobs:
     uses: ./.github/workflows/build.yml
     permissions:
       contents: read
+
+  build-dcs:
+    name: Build DCS package
+    needs: [fmt, clippy]
+    uses: ./.github/workflows/build-dcs.yml
+    permissions:
+      contents: read
