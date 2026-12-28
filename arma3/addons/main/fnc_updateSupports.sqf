@@ -6,11 +6,11 @@
     goes to where the supported group last was.
 */
 {
-    (GVAR(supports) get _x) params ["_supporter", "_supported", "_lastPos"];
+    (GVAR(supports) get _x) params ["_supporter", "_supported", "_supportedId", "_lastPos"];
     private _isGone = [_supporter, _supported] findIf {!([_x] call FUNC(hasLivingMember))} >= 0;
     if (_isGone) then {
         GVAR(supports) deleteAt _x;
-        diag_log format ["[minerva] support: %1 stopped following %2: a group is gone", _supporter, _supported];
+        diag_log format ["[minerva] support: %1 stopped following %2: a group is gone", _x, _supportedId];
     } else {
         // Only after a real move: a new leg makes the supporter form up and
         // set off again, which small shifts of the leader are not worth.

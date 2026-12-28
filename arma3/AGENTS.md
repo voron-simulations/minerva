@@ -133,6 +133,8 @@ changes are picked up with no version bump.
   returns `nil`, so a caller that needs to know checks `isNil` on the result
   (`fnc_pushGroup.sqf` returns it as is, or `true` when it had no call to make;
   `fnc_schedulePush.sqf` counts the nils per cycle and logs the `true`s as skipped).
+  Never log a group's or unit's name, nor the group or object itself, which prints it: log the
+  netId. A player can name a group after themselves.
   Keep new log lines quiet in the steady state (log changes, not every frame) and list them
   in `../docs/adapter.md`'s Logging section.
 

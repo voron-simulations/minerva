@@ -64,7 +64,8 @@ in one frame. A turn only calls the extension if something changed:
 The addon writes every line with `diag_log`, prefixed `[minerva]`: to the `.rpt` file where
 there is one, otherwise to the server console (journald for a Linux dedicated server under
 systemd; `journalctl -u <unit> | grep '\[minerva\]'`). It stays quiet while things work, apart
-from one stats line a minute and one line per command:
+from one stats line a minute and one line per command. Groups are logged by their Minerva id only, never by name, because a
+player can give a group their own name; `ListGroups` has the name that belongs to an id:
 
 | Line | When |
 | --- | --- |
@@ -74,11 +75,11 @@ from one stats line a minute and one line per command:
 | `[minerva] push cycle: <n> groups (of <total> total)` | When a push cycle's group count differs from the last one logged, and always for the first cycle. `<n>` is the west/east/independent/civilian groups, including any without a living member, which are not published; `<total>` is every group, including logic groups (modules, headless clients). `0` means nothing is pushed. |
 | `[minerva] push cycle: <n> group pushes failed` | After a cycle in which `<n>` (non-zero) `group:upsert` or `group:remove` calls failed, only if `<n>` differs from the previous cycle's count. Nothing is logged for a clean cycle, so recovery is silent. Pushes made out of band after a kill aren't counted. |
 | `[minerva] push stats: <p> pushed, <s> skipped over <c> cycles` | Every 60 s (`STATS_INTERVAL`), at the first push cycle boundary after it elapses; counts the `<c>` whole cycles since the previous line. `<p>` is the `group:upsert` and `group:remove` calls made (failed ones included), `<s>` the turns that needed no call: the group is unchanged, or has no living member and is already removed, so `<p>` + `<s>` is the groups pushed per cycle summed over the `<c>` cycles. Out-of-band pushes after a kill aren't counted. Compare `<s>` with `<p>` to see what dirty-only pushing saves. |
-| `[minerva] command: <kind> for <group> (<id>): ok` | Every command the addon carried out. `<kind>` is `move`, `search_and_destroy`, `defend_zone`, `patrol`, `support` or `stop`, `<group>` the group as the game prints it, and `<id>` its Minerva id. |
-| `[minerva] command: <kind> for <group> (<id>): failed, <reason>` | Every command the addon refused. Commands the server refuses itself (an unknown group or zone, an unsupported kind) never reach the addon and are not logged. |
-| `[minerva] support: <a> follows <b> (type: <support_type>)` | When a Support command is carried out. `<a>` and `<b>` are group names. |
+| `[minerva] command: <kind> for <id>: ok` | Every command the addon carried out. `<kind>` is `move`, `search_and_destroy`, `defend_zone`, `patrol`, `support` or `stop`, and `<id>` the group's Minerva id. |
+| `[minerva] command: <kind> for <id>: failed, <reason>` | Every command the addon refused. Commands the server refuses itself (an unknown group or zone, an unsupported kind) never reach the addon and are not logged. |
+| `[minerva] support: <a> follows <b> (type: <support_type>)` | When a Support command is carried out. `<a>` and `<b>` are group ids. |
 | `[minerva] support: <a> stopped following <b>: a group is gone` | When a Support ends because either group has no living member. Not logged when another command ends it. |
-| `[minerva] call '<function>' failed: errcode <e> (<name>), retcode <r>, result: <text>, args: <args>` | Every failed extension call, the cause behind the failure count above. `<args>` is the call's arguments as SQF serialized them (`str`), cut off at 400 characters. Not throttled: a call that always fails logs once per attempt, i.e. up to once per group per second for `group:upsert`. |
+| `[minerva] call '<function>' failed: errcode <e> (<name>), retcode <r>, result: <text>, args: <args>` | Every failed extension call, the cause behind the failure count above. `<args>` is the call's arguments as SQF serialized them (`str`), cut off at 400 characters, with the group name in a `group:upsert` replaced by `<redacted>`. Not throttled: a call that always fails logs once per attempt, i.e. up to once per group per second for `group:upsert`. |
 
 `<e>` is the engine's error code: `101` (`SYNTAX_ERROR_WRONG_PARAMS_SIZE`), `102`
 (`SYNTAX_ERROR_WRONG_PARAMS_TYPE`) and `201` (`PARAMS_ERROR_TOO_MANY_ARGS`) are named, any

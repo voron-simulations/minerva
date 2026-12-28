@@ -94,7 +94,7 @@ mission with an AI group will do).
    `COMMAND_RESULT_FAILURE`, `unknown zone nowhere`, and the group keeps its previous order.
    With neither `zone_id` nor `position` the call itself fails with `invalid_argument`.
 6. **Support.** `send '{"support": {"supporter_group_id": "'$G'", "supported_group_id": "'$H'", "support_type": "medical"}}'`.
-   The journal has `support: <a> follows <b> (type: medical)` and G moves to about 15 m from
+   The journal has `support: <a> follows <b> (type: medical)`, with the ids of G and H, and G moves to about 15 m from
    H's leader. Send H somewhere 300 m away with a Move: G sets off again within about 5 s of H
    having gone 25 m, and arrives after it. Check that G keeps moving in between rather than
    stopping at each new leg, and that a vehicle supporting infantry does not run anyone over.
@@ -147,9 +147,15 @@ mission with an AI group will do).
     (`[<unit>] joinSilent <group>`, if `isNull <group>` is false): it is listed again within about
     a second under the same id, and takes orders.
 17. **Command log.** Every command above has exactly one
-    `[minerva] command: <kind> for <group> (<id>): ok` line in the journal. Kill a group and send
+    `[minerva] command: <kind> for <id>: ok` line in the journal. Kill a group and send
     it a command in the same instant, if you can: the line says
     `failed, group has no living member`.
+    Before all this, give two groups a name you can search for
+    (`<group> setGroupIdGlobal ["NameCheck"]`), and use both in a Support that ends because one of
+    them is killed. No `[minerva]` line contains `NameCheck`; all show ids such as `2:5`. For the
+    failed-call line, run `"minerva" callExtension ["stop", []]` in the debug console on the
+    server: the `call 'group:upsert' failed` lines show `<redacted>` as the third argument. Restart
+    the mission afterwards.
 18. **Ships.** Place a crewed boat and, where the map has water, an SDV: `GetGroup` shows
     `UNIT_CATEGORY_SHIP` for each. A tank and an amphibious APC in the water are still
     `UNIT_CATEGORY_VEHICLE`.

@@ -19,9 +19,11 @@ private _extra = _this select [3];
 private _fnc_ack = {
     params ["_id", "_ok", ["_reason", ""]];
     // The only trace of who was ordered to do what: the server logs nothing.
+    // By id, as in every log line: a group prints as its name, which a player
+    // can set to their own.
     diag_log format [
-        "[minerva] command: %1 for %2 (%3): %4",
-        _type, _group, _groupId, ["failed, " + _reason, "ok"] select _ok
+        "[minerva] command: %1 for %2: %3",
+        _type, _groupId, ["failed, " + _reason, "ok"] select _ok
     ];
     ["command:ack", [_id, _ok, _reason]] call FUNC(call);
 };
@@ -119,7 +121,7 @@ switch (_type) do {
         };
         // The type changes nothing yet; logged so an operator can see what a
         // client asked for.
-        diag_log format ["[minerva] support: %1 follows %2 (type: %3)", _group, _supported, _supportType];
+        diag_log format ["[minerva] support: %1 follows %2 (type: %3)", _groupId, _supportedId, _supportType];
         [_group, _supported] call FUNC(followGroup);
         [_id, true] call _fnc_ack;
     };

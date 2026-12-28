@@ -183,7 +183,7 @@ private _units = _trackedUnits apply {
 private _args = [
     _groupId,
     str (side _group),
-    groupId _group,
+    groupId _group, // at UPSERT_NAME_INDEX
     // Only the leader counts: waypoints are the leader's to follow, and a
     // player who is an ordinary member does not stop an AI leader from doing so.
     isPlayer (leader _group),
