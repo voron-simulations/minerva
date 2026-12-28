@@ -52,8 +52,52 @@ impl From<CommandKind> for proto::CommandKind {
     }
 }
 
+/// Where a [`Command`] sends a group: x/y in map meters and, if the client gave
+/// one, an exact altitude. The adapter picks the height when `z` is `None`, by
+/// the rules on [`proto::CommandTarget`].
+///
+/// Its fields are private so that a NaN or infinite coordinate cannot get past
+/// [`Target::new`]: engines tend to accept one silently and send the group
+/// nowhere, and no adapter should have to check for it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Target {
+    x: f64,
+    y: f64,
+    z: Option<f64>,
+}
+
+impl Target {
+    /// `None` if any coordinate is NaN or infinite.
+    pub fn new(x: f64, y: f64, z: Option<f64>) -> Option<Self> {
+        (x.is_finite() && y.is_finite() && z.is_none_or(f64::is_finite)).then_some(Self { x, y, z })
+    }
+
+    pub fn x(&self) -> f64 {
+        self.x
+    }
+
+    pub fn y(&self) -> f64 {
+        self.y
+    }
+
+    pub fn z(&self) -> Option<f64> {
+        self.z
+    }
+
+    fn from_proto(target: proto::CommandTarget) -> Result<Self, Status> {
+        Self::new(target.x, target.y, target.z)
+            .ok_or_else(|| Status::invalid_argument("coordinates must be finite numbers"))
+    }
+}
+
 /// Reason reported for a command whose kind the sink did not claim.
 pub(crate) const NOT_SUPPORTED: &str = "not supported";
+
+/// Reasons reported for a command the sink was given but never acknowledged.
+/// Both say "outcome unknown" because by then the engine may have carried the
+/// order out, or may still do so: only the adapter could tell, and it did not.
+const TIMED_OUT: &str = "timeout: outcome unknown";
+const CANCELLED: &str = "cancelled: outcome unknown";
 
 /// A command as an engine receives it: validated, and with every reference the
 /// [`StateCache`] can resolve already resolved, so a [`CommandSink`] never has
@@ -62,21 +106,21 @@ pub(crate) const NOT_SUPPORTED: &str = "not supported";
 pub enum Command {
     Move {
         group_id: GroupId,
-        position: proto::CommandTarget,
+        position: Target,
     },
     SearchAndDestroy {
         group_id: GroupId,
-        position: proto::CommandTarget,
+        position: Target,
     },
     /// Carries only where to defend: a request naming a zone instead has it
     /// replaced by the zone's center before it becomes a [`Command`].
     DefendZone {
         group_id: GroupId,
-        position: proto::CommandTarget,
+        position: Target,
     },
     Patrol {
         group_id: GroupId,
-        waypoints: Vec<proto::CommandTarget>,
+        waypoints: Vec<Target>,
         loop_: bool,
     },
     Support {
@@ -161,16 +205,11 @@ impl CommandRequest {
                     .ok_or_else(|| format!("unknown zone {zone_id}"))?
                     .position
                     .ok_or_else(|| format!("zone {zone_id} has no position"))?;
-                Ok(Command::DefendZone {
-                    group_id,
-                    position: proto::CommandTarget {
-                        x: center.x,
-                        y: center.y,
-                        // A zone is an area of ground, so its defenders go to
-                        // the surface rather than to an exact altitude.
-                        z: None,
-                    },
-                })
+                // Without the center's own z: a zone is an area of ground, not
+                // an exact altitude to hold.
+                let position = Target::new(center.x, center.y, None)
+                    .ok_or_else(|| format!("zone {zone_id} has an invalid position"))?;
+                Ok(Command::DefendZone { group_id, position })
             }
         }
     }
@@ -179,7 +218,9 @@ impl CommandRequest {
         use proto::send_command_request::Command as Oneof;
 
         let require_position = |position: Option<proto::CommandTarget>| {
-            position.ok_or_else(|| Status::invalid_argument("position is required"))
+            position
+                .ok_or_else(|| Status::invalid_argument("position is required"))
+                .and_then(Target::from_proto)
         };
         let require_group_id = |group_id: String| -> Result<GroupId, Status> {
             if group_id.is_empty() {
@@ -203,7 +244,10 @@ impl CommandRequest {
             Oneof::DefendZone(c) => {
                 let group_id = require_group_id(c.group_id)?;
                 match c.position {
-                    Some(position) => Command::DefendZone { group_id, position },
+                    Some(position) => Command::DefendZone {
+                        group_id,
+                        position: Target::from_proto(position)?,
+                    },
                     None if c.zone_id.is_empty() => {
                         return Err(Status::invalid_argument("position or zone_id is required"));
                     }
@@ -221,7 +265,11 @@ impl CommandRequest {
                 }
                 Command::Patrol {
                     group_id: require_group_id(c.group_id)?,
-                    waypoints: c.waypoints,
+                    waypoints: c
+                        .waypoints
+                        .into_iter()
+                        .map(Target::from_proto)
+                        .collect::<Result<_, _>>()?,
                     loop_: c.r#loop,
                 }
             }
@@ -261,6 +309,14 @@ pub enum CommandOutcome {
 /// Implemented by engines (e.g. the Arma 3 plugin) to actually carry out a
 /// dispatched command. Expected to return promptly; the real work happens
 /// asynchronously, acknowledged later via [`Dispatcher::complete`].
+///
+/// Acknowledge with [`CommandOutcome::Success`] once the engine has accepted the
+/// order or, if the engine never says, once the group was checked and the order
+/// handed over without an error. Do not start an order after its failure was
+/// reported: once the dispatcher's timeout has passed or
+/// [`Dispatcher::cancel_all`] was called, the client has been told that it
+/// failed. The dispatcher cannot see whether a sink keeps to that, so those two
+/// failures tell the client that the outcome is unknown.
 pub trait CommandSink: Send + Sync {
     /// The kinds of command this sink can execute. Required, with no default,
     /// so a new engine has to decide rather than silently claim everything
@@ -356,8 +412,8 @@ impl Dispatcher {
         match tokio::time::timeout(self.timeout, rx).await {
             Ok(Ok(outcome)) => outcome,
             // Sender was dropped without completing, e.g. via cancel_all().
-            Ok(Err(_)) => CommandOutcome::Failure("cancelled".to_string()),
-            Err(_) => CommandOutcome::Failure("timeout".to_string()),
+            Ok(Err(_)) => CommandOutcome::Failure(CANCELLED.to_string()),
+            Err(_) => CommandOutcome::Failure(TIMED_OUT.to_string()),
         }
     }
 
@@ -376,7 +432,7 @@ impl Dispatcher {
     /// Fails every pending command, e.g. on a simulation reset.
     pub fn cancel_all(&self) {
         for (_, tx) in self.pending.lock().borrow_mut().drain() {
-            let _ = tx.send(CommandOutcome::Failure("cancelled".to_string()));
+            let _ = tx.send(CommandOutcome::Failure(CANCELLED.to_string()));
         }
     }
 }
@@ -401,10 +457,17 @@ mod tests {
 
     use super::*;
 
+    fn target(x: f64, y: f64, z: Option<f64>) -> Target {
+        match Target::new(x, y, z) {
+            Some(target) => target,
+            None => panic!("test coordinates must be finite"),
+        }
+    }
+
     fn move_command(group_id: &str) -> Command {
         Command::Move {
             group_id: GroupId::from(group_id),
-            position: proto::CommandTarget::default(),
+            position: target(0.0, 0.0, None),
         }
     }
 
@@ -516,6 +579,72 @@ mod tests {
         ))
     }
 
+    /// One request per command kind that takes coordinates; for a patrol the bad
+    /// ones are not the first waypoint, so that all of them have to be checked.
+    fn requests_with_target(
+        position: proto::CommandTarget,
+    ) -> Vec<(&'static str, proto::SendCommandRequest)> {
+        use proto::send_command_request::Command as Oneof;
+        vec![
+            (
+                "move",
+                oneof(Oneof::Move(proto::MoveCommand {
+                    position: Some(position),
+                    group_id: "g1".to_string(),
+                })),
+            ),
+            (
+                "search_and_destroy",
+                oneof(Oneof::SearchAndDestroy(proto::SearchAndDestroyCommand {
+                    position: Some(position),
+                    group_id: "g1".to_string(),
+                })),
+            ),
+            ("defend_zone", defend("", Some(position))),
+            // The position wins over the zone, so a bad one is not rescued by it.
+            ("defend_zone with a zone", defend("z1", Some(position))),
+            (
+                "patrol",
+                oneof(Oneof::Patrol(proto::PatrolCommand {
+                    group_id: "g1".to_string(),
+                    waypoints: vec![proto::CommandTarget::default(), position],
+                    r#loop: false,
+                })),
+            ),
+        ]
+    }
+
+    #[test]
+    fn from_proto_rejects_non_finite_coordinates_in_every_target() {
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let on_each_axis = [(bad, 0.0, None), (0.0, bad, None), (0.0, 0.0, Some(bad))];
+            for (x, y, z) in on_each_axis {
+                for (kind, request) in requests_with_target(proto::CommandTarget { x, y, z }) {
+                    match CommandRequest::from_proto(request) {
+                        Ok(_) => panic!("{kind} accepted ({x}, {y}, {z:?})"),
+                        Err(status) => {
+                            assert_eq!(status.code(), tonic::Code::InvalidArgument, "{kind}");
+                            assert_eq!(status.message(), "coordinates must be finite numbers");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn from_proto_accepts_any_finite_coordinates() {
+        // Worlds may extend below zero, and positions may lie outside them.
+        let position = proto::CommandTarget {
+            x: -350_000.5,
+            y: f64::MAX,
+            z: Some(-12.0),
+        };
+        for (kind, request) in requests_with_target(position) {
+            assert!(CommandRequest::from_proto(request).is_ok(), "{kind}");
+        }
+    }
+
     fn support(supporter: &str, supported: &str) -> proto::SendCommandRequest {
         oneof(proto::send_command_request::Command::Support(
             proto::SupportCommand {
@@ -589,7 +718,7 @@ mod tests {
                 resolve(defend(zone_id, Some(position)), &state),
                 Ok(Command::DefendZone {
                     group_id: GroupId::from("g1"),
-                    position,
+                    position: target(1.0, 2.0, Some(3.0)),
                 })
             );
         }
@@ -611,11 +740,7 @@ mod tests {
             resolve(defend("z1", None), &state),
             Ok(Command::DefendZone {
                 group_id: GroupId::from("g1"),
-                position: proto::CommandTarget {
-                    x: 10.0,
-                    y: 20.0,
-                    z: None,
-                },
+                position: target(10.0, 20.0, None),
             })
         );
     }
@@ -623,12 +748,24 @@ mod tests {
     #[test]
     fn resolve_reports_what_is_unknown() {
         let state = cache_with_groups(&["g1"]);
-        state.set_locations(vec![proto::Location {
-            id: "nowhere".to_string(),
-            position: None,
-            ..Default::default()
-        }]);
+        state.set_locations(vec![
+            proto::Location {
+                id: "nowhere".to_string(),
+                position: None,
+                ..Default::default()
+            },
+            proto::Location {
+                id: "nan".to_string(),
+                position: Some(proto::Position {
+                    x: f64::NAN,
+                    y: 0.0,
+                    z: 0.0,
+                }),
+                ..Default::default()
+            },
+        ]);
         for (request, reason) in [
+            (defend("nan", None), "zone nan has an invalid position"),
             (defend("z9", None), "unknown zone z9"),
             (defend("nowhere", None), "zone nowhere has no position"),
             (support("g1", "g9"), "unknown supported group g9"),
@@ -656,7 +793,7 @@ mod tests {
     fn a_patrol() -> Command {
         Command::Patrol {
             group_id: GroupId::from("g1"),
-            waypoints: vec![proto::CommandTarget::default()],
+            waypoints: vec![target(0.0, 0.0, None)],
             loop_: false,
         }
     }
@@ -666,11 +803,11 @@ mod tests {
             move_command("g1"),
             Command::SearchAndDestroy {
                 group_id: GroupId::from("g1"),
-                position: proto::CommandTarget::default(),
+                position: target(0.0, 0.0, None),
             },
             Command::DefendZone {
                 group_id: GroupId::from("g1"),
-                position: proto::CommandTarget::default(),
+                position: target(0.0, 0.0, None),
             },
             a_patrol(),
             Command::Support {
@@ -788,7 +925,10 @@ mod tests {
         // is what shows the command got through to it.
         let outcome = dispatcher.send(move_command("g1")).await;
 
-        assert_eq!(outcome, CommandOutcome::Failure("timeout".to_string()));
+        assert_eq!(
+            outcome,
+            CommandOutcome::Failure("timeout: outcome unknown".to_string())
+        );
         assert_eq!(sink.dispatched(), 1);
     }
 
@@ -895,7 +1035,10 @@ mod tests {
         tokio::time::pause();
         let dispatcher = Dispatcher::new(Arc::new(NoopSink), Duration::from_millis(20));
         let outcome = dispatcher.send(move_command("g1")).await;
-        assert_eq!(outcome, CommandOutcome::Failure("timeout".to_string()));
+        assert_eq!(
+            outcome,
+            CommandOutcome::Failure("timeout: outcome unknown".to_string())
+        );
     }
 
     #[tokio::test]
@@ -911,7 +1054,10 @@ mod tests {
             dispatcher.cancel_all();
         });
 
-        assert_eq!(outcome, CommandOutcome::Failure("cancelled".to_string()));
+        assert_eq!(
+            outcome,
+            CommandOutcome::Failure("cancelled: outcome unknown".to_string())
+        );
     }
 
     #[test]

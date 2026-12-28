@@ -17,7 +17,7 @@ private _standoff = SUPPORT_STANDOFF min (_target distance2D _leader);
 (_target getPos [_standoff, _target getDir _leader]) params ["_x", "_y"];
 
 [_supporter] call FUNC(clearOrders);
-(_supporter addWaypoint [[_x, _y, 0], 0]) setWaypointType "MOVE";
+(_supporter addWaypoint ([_supporter, _x, _y] call FUNC(targetPosition))) setWaypointType "MOVE";
 [_supporter] call FUNC(startRoute);
 
 // After fnc_clearOrders, which forgets the pair.

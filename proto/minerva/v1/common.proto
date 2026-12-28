@@ -22,13 +22,15 @@ message Position {
 }
 
 message Orientation {
-  // Compass heading in degrees: 0 is north, increasing clockwise.
+  // Heading in degrees clockwise from grid north (the +y axis), not from true
+  // north.
   float direction = 1;
   float pitch = 2;
   float roll = 3;
 }
 
-// Velocity vector in meters per second.
+// Velocity vector in meters per second, along the axes of Position: x is grid
+// east, y is grid north, z is up.
 message Velocity {
   float x = 1;
   float y = 2;

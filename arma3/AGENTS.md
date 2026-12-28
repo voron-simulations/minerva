@@ -32,6 +32,7 @@ directory; `cargo` commands run from the repo root, `hemtt` from here.
   kill, so readiness and membership reflect it within a frame instead of up to `TICK`
   seconds later); those pushes pass `_force` so the unchanged check can't skip them.
   `fnc_pushLocations.sqf` sends the map's named places once at init.
+  `fnc_targetPosition.sqf` picks the height for a target that came without one.
   `fnc_executeCommand.sqf` carries out commands; each case starts from `fnc_clearOrders.sqf`,
   which also ends a running Support, so orders cannot pile up. A Support is a series of MOVE
   legs that `fnc_updateSupports.sqf`, a per-frame handler, renews through

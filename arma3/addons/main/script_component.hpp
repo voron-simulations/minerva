@@ -25,6 +25,13 @@
 #define SUPPORT_RETARGET 25
 #define SUPPORT_STANDOFF 15
 
+// Targets without an altitude (fnc_targetPosition). Height in meters above what
+// is below it from which an aircraft counts as flying rather than landed, and
+// the lowest height above the surface a flying one is sent to: the engine's
+// default flying altitude, so that one just taking off is not kept that low.
+#define FLYING_MIN_HEIGHT 5
+#define FLIGHT_MIN_ALTITUDE 100
+
 // Resolution of the group:upsert payload (fnc_pushGroup), as steps per unit:
 // rounding multiplies and divides by an exact integer, where a step such as
 // 0.1 is not exactly representable as a float. Engine floats jitter far below

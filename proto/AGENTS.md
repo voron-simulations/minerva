@@ -25,8 +25,8 @@ All `.proto` files live under `minerva/v1/`, package `minerva.v1`:
 - `waypoint.proto`, `weather.proto`, `loadout.proto` — supporting types.
 
 Units: positions are in meters, `z` is altitude above sea level (ASL). Directions
-(`Orientation.direction`) are compass degrees (0 = north, clockwise). Wind fields on
-`Weather` are reported as-is from the simulation (radians from east, counterclockwise).
+(`Orientation.direction`) are degrees clockwise from grid north (+y). `Weather.wind_direction`
+is where the wind blows towards, in radians counterclockwise from grid east (+x).
 
 `Group.units` is the group's full current membership (`Unit.group_id` always equals the
 containing group's `id`); `UnitService.ListUnits`/`GetUnit` read the same state and never

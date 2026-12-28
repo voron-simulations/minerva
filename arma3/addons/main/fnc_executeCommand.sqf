@@ -28,15 +28,14 @@ if (isNull _group) exitWith {
 
 // A CommandTarget's z arrives as [] (absent) or [z] (present), since
 // callback payloads have no null (see sink.rs's command_target_values).
-// Returns [position, placementRadius] for addWaypoint: absent z is ground-
-// placed, using addWaypoint's normal AGL interpretation (0 = the surface at
-// this x/y, the only altitude a 2D client can know); a present z is an
-// exact altitude, honored as ASL (matching getPosASL) via placementRadius
-// -1, for a target that isn't ground-level (e.g. an aircraft's CAP
-// station).
+// Returns [position, placementRadius] for addWaypoint: for an absent z
+// fnc_targetPosition picks the height (the surface, unless the group is
+// flying); a present z is an exact altitude, honored as ASL (matching
+// getPosASL) via placementRadius -1, for a target that isn't ground-level
+// (e.g. an aircraft's CAP station).
 private _fnc_target = {
     params ["_x", "_y", "_zArr"];
-    if (_zArr isEqualTo []) exitWith {[[_x, _y, 0], 0]};
+    if (_zArr isEqualTo []) exitWith {[_group, _x, _y] call FUNC(targetPosition)};
     [[_x, _y, _zArr select 0], -1]
 };
 
