@@ -7,7 +7,7 @@
 */
 {
     (GVAR(supports) get _x) params ["_supporter", "_supported", "_lastPos"];
-    private _isGone = [_supporter, _supported] findIf {(units _x) findIf {alive _x} < 0} >= 0;
+    private _isGone = [_supporter, _supported] findIf {!([_x] call FUNC(hasLivingMember))} >= 0;
     if (_isGone) then {
         GVAR(supports) deleteAt _x;
         diag_log format ["[minerva] support: %1 stopped following %2: a group is gone", _supporter, _supported];

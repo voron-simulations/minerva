@@ -80,10 +80,10 @@ if (GVAR(cycleCursor) < _cycleCount) then {
     while {GVAR(cycleCursor) < _due} do {
         private _group = GVAR(cycle) select GVAR(cycleCursor);
         if !(isNull _group) then {
-            // pushGroup returns nil when its group:upsert failed and `true`
-            // when it skipped the call as unchanged. Only the cycle's own
-            // pushes are counted, not the out-of-band dirty ones, so the
-            // counts are comparable to the cycle's group count.
+            // pushGroup returns nil when its extension call failed and `true`
+            // when it had none to make. Only the cycle's own pushes are
+            // counted, not the out-of-band dirty ones, so the counts are
+            // comparable to the cycle's group count.
             private _result = [_group] call FUNC(pushGroup);
             // Checked before _result is read: an undefined variable raises a
             // script error where the isNil string form does not.
