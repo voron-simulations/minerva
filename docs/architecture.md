@@ -11,6 +11,7 @@ server/           minerva-server: generated bindings, StateCache, Dispatcher, to
    │  path dependency
    ▼
 arma3/            minerva-arma3: cdylib `minerva` + HEMTT addon (one adapter per engine)
+dcs/              minerva-dcs: Lua scripts + native Lua module
 ```
 
 - **`proto/`** is the source of truth for the gRPC API (package `minerva.v1`).
@@ -25,14 +26,16 @@ arma3/            minerva-arma3: cdylib `minerva` + HEMTT addon (one adapter per
   code land in the same commit; CI fails if they drift.
 - **`arma3/`** is the Arma 3 adapter: a Rust extension loaded by the game plus the SQF
   addon that calls it. Behavior specific to it is in [`adapter.md`](adapter.md).
+- **`dcs/`** is the DCS World adapter: a native Lua module loaded by the game plus the scripts
+  that call it. It has not run in the game yet; [`dcs.md`](dcs.md) covers its behavior and status.
 
 Dependencies only point down this chain: adapters depend on `minerva-server` (by path, via
 the root `[workspace.dependencies]`), the server never depends on an adapter, and nothing
 depends on the extension's C ABI.
 
-## Adding an engine adapter (e.g. DCS or CMO)
+## Adding an engine adapter (e.g. CMO)
 
-1. Create a crate directory at the repo root (say `dcs/`) and add it to `members` in the
+1. Create a crate directory at the repo root (say `cmo/`) and add it to `members` in the
    root `Cargo.toml`. Inherit `edition`, `license` and `repository` from
    `[workspace.package]` and take `minerva-server` with `{ workspace = true }`; put any new
    shared dependency in `[workspace.dependencies]` rather than pinning it in the crate.
@@ -46,7 +49,8 @@ depends on the extension's C ABI.
 3. Document what the adapter reports for fields the contract leaves open in its own file
    under `docs/`, and add a short `AGENTS.md` in the crate directory.
 4. The `ci.yml` Rust jobs already run with `--workspace`, so formatting, clippy, tests,
-   coverage and bench compilation cover the new crate. Add engine-specific packaging as its
+   coverage and bench compilation cover the new crate, unless it needs build features that
+   conflict with the other crates' (`minerva-dcs-module` does and has a job of its own). Add engine-specific packaging as its
    own reusable workflow next to `build.yml` and call it from `ci.yml` and, if it ships
    nightly builds, from a new workflow modelled on `nightly.yml`.
 5. If the engine needs a protocol change, make it in `proto/` in the same pull request and
