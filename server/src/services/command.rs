@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use tonic::{Request, Response, Status};
 
-use crate::commands::{Command, CommandOutcome, Dispatcher, NOT_SUPPORTED};
+use crate::commands::{CommandOutcome, CommandRequest, Dispatcher, NOT_SUPPORTED};
 use crate::proto;
 use crate::state::StateCache;
 
@@ -30,20 +30,19 @@ impl proto::command_service_server::CommandService for CommandServiceImpl {
         &self,
         request: Request<proto::SendCommandRequest>,
     ) -> Result<Response<proto::SendCommandResponse>, Status> {
-        let command = Command::from_proto(request.into_inner())?;
+        let request = CommandRequest::from_proto(request.into_inner())?;
 
-        // Ahead of the group lookup so a kind outside the advertised set always
-        // gets the same answer, whichever group it names. `Dispatcher::send`
+        // Ahead of the lookups so a kind outside the advertised set always gets
+        // the same answer, whichever group or zone it names. `Dispatcher::send`
         // enforces it again; this copy only fixes the order of the two replies.
-        if !self.dispatcher.supports(command.kind()) {
+        if !self.dispatcher.supports(request.kind()) {
             return Ok(failure(NOT_SUPPORTED.to_string()));
         }
 
-        // Fail fast on an unknown group rather than dispatching a command the
-        // engine has no group to act on.
-        if self.state.get_group(command.group_id()).is_none() {
-            return Ok(failure(format!("unknown group {}", command.group_id())));
-        }
+        let command = match request.resolve(&self.state) {
+            Ok(command) => command,
+            Err(reason) => return Ok(failure(reason)),
+        };
 
         let (result, reason) = match self.dispatcher.send(command).await {
             CommandOutcome::Success => (proto::CommandResult::Success, String::new()),

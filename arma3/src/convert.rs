@@ -23,11 +23,22 @@ pub fn unit_category_from_str(kind: &str) -> proto::UnitCategory {
     }
 }
 
-pub fn waypoint_type_from_str(waypoint_type: &str) -> proto::WaypointType {
+/// `None` for `CYCLE`: it is not a place the group is sent to but the marker
+/// that makes a patrol repeat, sitting on top of the route's first point, so
+/// reporting it would draw a destination that does not exist.
+pub fn waypoint_from_parts(waypoint_type: &str, position: [f64; 3]) -> Option<proto::Waypoint> {
+    (waypoint_type != "CYCLE").then(|| proto::Waypoint {
+        r#type: waypoint_type_from_str(waypoint_type) as i32,
+        position: Some(position_from_asl(position)),
+    })
+}
+
+fn waypoint_type_from_str(waypoint_type: &str) -> proto::WaypointType {
     match waypoint_type {
         "MOVE" => proto::WaypointType::Move,
         "SAD" => proto::WaypointType::Attack,
-        "GUARD" => proto::WaypointType::Guard,
+        // HOLD is what DefendZone places: stay at the spot and guard it.
+        "GUARD" | "HOLD" => proto::WaypointType::Guard,
         "LOITER" => proto::WaypointType::Loiter,
         _ => proto::WaypointType::Unspecified,
     }
@@ -44,6 +55,29 @@ pub fn position_from_asl(pos: [f64; 3]) -> proto::Position {
         x: pos[0],
         y: pos[1],
         z: pos[2],
+    }
+}
+
+/// Builds a [`proto::Location`] from a map location's `CfgLocationTypes` class,
+/// the type `fnc_pushLocations.sqf` also gives the airfields it adds. Only an
+/// airport maps to a capability: no other type says what a place can do.
+/// Nothing in the map config says who holds a place, so `owner` stays unset.
+pub fn location_from_parts(
+    id: String,
+    location_type: &str,
+    name: String,
+    pos_asl: [f64; 3],
+) -> proto::Location {
+    let capabilities = match location_type {
+        "Airport" => vec![proto::Capability::Airport as i32],
+        _ => Vec::new(),
+    };
+    proto::Location {
+        id,
+        name,
+        capabilities,
+        position: Some(position_from_asl(pos_asl)),
+        ..Default::default()
     }
 }
 
@@ -138,6 +172,33 @@ mod tests {
             unit_category_from_str("SUBMARINE"),
             proto::UnitCategory::Unspecified
         );
+    }
+
+    #[test]
+    fn waypoint_from_parts_maps_types_and_omits_cycle() {
+        let mapped = |waypoint_type| {
+            waypoint_from_parts(waypoint_type, [1.0, 2.0, 3.0]).map(|waypoint| waypoint.r#type())
+        };
+        assert_eq!(mapped("MOVE"), Some(proto::WaypointType::Move));
+        assert_eq!(mapped("SAD"), Some(proto::WaypointType::Attack));
+        assert_eq!(mapped("GUARD"), Some(proto::WaypointType::Guard));
+        assert_eq!(mapped("HOLD"), Some(proto::WaypointType::Guard));
+        assert_eq!(mapped("LOITER"), Some(proto::WaypointType::Loiter));
+        assert_eq!(mapped("GETIN"), Some(proto::WaypointType::Unspecified));
+        assert_eq!(mapped("CYCLE"), None);
+    }
+
+    #[test]
+    fn location_from_parts_claims_only_airports() {
+        let capabilities = |location_type| {
+            location_from_parts("id".to_string(), location_type, String::new(), [0.0; 3])
+                .capabilities
+        };
+        assert_eq!(
+            capabilities("Airport"),
+            vec![proto::Capability::Airport as i32]
+        );
+        assert!(capabilities("NameCity").is_empty());
     }
 
     #[test]

@@ -7,21 +7,20 @@ directory; `cargo` commands run from the repo root, `hemtt` from here.
 ## Layout
 
 - `src/lib.rs` — the `#[arma] fn init()` entry point and the command handlers arma-rs
-  routes SQF `callExtension` calls to (`start`, `stop`, `reset`, `sim:info`, `sim:state`,
+  routes SQF `callExtension` calls to (`start`, `stop`, `reset`, `sim:info`, `sim:state`, `sim:locations`,
   `group:upsert`/`remove`, `unit:remove`, `command:ack`). Global state is a
   `Mutex<Option<ServerHandle>>` — commands other than `start` fail with "not started"
   until it's set. There is no `unit:upsert`: a unit's state only ever arrives embedded in
   its group's `group:upsert` (see below) -- `unit:remove` stays standalone, for the
   immediate removal `XEH_postInit.sqf`'s `EntityKilled`/`EntityDeleted` handlers send.
 - `src/convert.rs` — Arma value <-> protocol/domain type conversions (side strings, unit
-  category, damage->health, wind vector -> speed/direction, Arma `date` -> unix time,
+  category, waypoints, map locations, damage->health, wind vector -> speed/direction, Arma `date` -> unix time,
   `unit_from_parts` building the `Unit` embedded in a `group:upsert`).
 - `src/sink.rs` — `ArmaCommandSink`: turns a dispatched `minerva_server::Command` into an
   `ExtensionCallback` (`context.callback_data("minerva", "command", [id, type, groupId, ...])`),
   picked up by `fnc_onCallback`/`fnc_executeCommand` on the SQF side. Its `SUPPORTED` list
-  (move, search and destroy, patrol) is what `GetSimulationInfo` advertises and all the server
-  will dispatch to it: a new command type needs a `case` in `fnc_executeCommand.sqf` and an
-  entry there.
+  is what `GetSimulationInfo` advertises and all the server will dispatch to it: a new command
+  type needs a `case` in `fnc_executeCommand.sqf` and an entry there.
 - `addons/main/` — the SQF side (CBA-macro layout, mirrors `arma3-dynops`'s `addons/main`).
   `fnc_pushGroup.sqf` builds one `group:upsert` payload per group (readiness,
   waypoints, and its full tracked-unit list together) and sends it unless it is unchanged
@@ -32,11 +31,16 @@ directory; `cargo` commands run from the repo root, `hemtt` from here.
   each frame, for an event-driven push that can't wait for its regular turn (currently: a
   kill, so readiness and membership reflect it within a frame instead of up to `TICK`
   seconds later); those pushes pass `_force` so the unchanged check can't skip them.
+  `fnc_pushLocations.sqf` sends the map's named places once at init.
+  `fnc_executeCommand.sqf` carries out commands; each case starts from `fnc_clearOrders.sqf`,
+  which also ends a running Support, so orders cannot pile up. A Support is a series of MOVE
+  legs that `fnc_updateSupports.sqf`, a per-frame handler, renews through
+  `fnc_followGroup.sqf`.
 
 ## `group:upsert`'s shape
 
 ```
-["group:upsert", [id, side, [fuel, ammo, health], hasTask, waypoints, units]] call FUNC(call);
+["group:upsert", [id, side, name, playerControlled, [fuel, ammo, health], hasTask, waypoints, units]] call FUNC(call);
 ```
 
 `units` is `[[id, kind, type, posASL, dir, velocity, damage], ...]` -- no `group_id` per
@@ -72,6 +76,9 @@ changes are picked up with no version bump.
   a real tonic client against the server `start` actually binds. `tests/listen_addr_env.rs`
   is a separate binary with a single test because it sets `MINERVA_LISTEN_ADDR`
   process-wide.
+- `cargo test -p minerva-arma3 --release` — the same tests against `arma-rs`'s strict string
+  parsing, plus one that only exists in release (see Gotchas). CI runs debug only, so run this
+  after changing a call's arguments.
 - `cargo bench -p minerva-arma3` — `benches/extension.rs`, the full `group:upsert` call path
   (marshalling + `StateCache` write) for a 12-man-squad-plus-vehicle group, since that's the largest
   single call `fnc_pushGroup.sqf` makes, at most once per group per its turn in the push cycle.
@@ -104,9 +111,12 @@ changes are picked up with no version bump.
 - `arma-rs` parses a `String` argument leniently in debug builds (which `cargo test` is) and
   strictly in release builds: an unquoted value such as the `any` SQF makes of a nil is
   accepted by the former and fails with retcode 30 (first argument) in the latter. Never
-  trust `cargo test` alone for marshalling; `validate_id` in `src/lib.rs` rejects an empty or
+  trust a debug `cargo test` alone for marshalling; `validate_id` in `src/lib.rs` rejects an empty or
   `any` id in both. `BIS_fnc_netId` takes the object or group itself (`_unit call
   BIS_fnc_netId`); `[_unit] call BIS_fnc_netId` returns nil, which is what that failure was.
+- `setCurrentWaypoint` only works where the group is local, unlike `addWaypoint` and
+  `deleteWaypoint`. `fnc_startRoute.sqf` sends it to the group's owner; use that, not the
+  command itself.
 - SQF-side diagnostics use `diag_log` with a `[minerva]` prefix, not `BIS_fnc_error`: a Linux
   dedicated server has no `.rpt`, and `BIS_fnc_error`'s output isn't reliably in its console,
   which once left a failing push entirely silent. `fnc_call.sqf` logs every failed call and

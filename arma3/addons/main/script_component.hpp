@@ -17,6 +17,14 @@
 // Seconds between "push stats" log lines (fnc_schedulePush).
 #define STATS_INTERVAL 60
 
+// Support (fnc_followGroup, fnc_updateSupports). Seconds between checks of
+// where the supported groups are, how far in meters one must have moved from
+// where its supporter was last sent to have it sent again, and how far short
+// of the supported leader the supporter stops.
+#define SUPPORT_INTERVAL 5
+#define SUPPORT_RETARGET 25
+#define SUPPORT_STANDOFF 15
+
 // Resolution of the group:upsert payload (fnc_pushGroup), as steps per unit:
 // rounding multiplies and divides by an exact integer, where a step such as
 // 0.1 is not exactly representable as a float. Engine floats jitter far below

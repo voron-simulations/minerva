@@ -76,7 +76,8 @@ pub fn init() -> Extension {
             "sim",
             Group::new()
                 .command("info", cmd_sim_info)
-                .command("state", cmd_sim_state),
+                .command("state", cmd_sim_state)
+                .command("locations", cmd_sim_locations),
         )
         .group(
             "group",
@@ -211,6 +212,29 @@ fn cmd_sim_state(
     })
 }
 
+/// `(id, type, name, posASL)`, see [`convert::location_from_parts`].
+type MapLocation = (String, String, String, [f64; 3]);
+
+/// Replaces the whole location list.
+fn cmd_sim_locations(ctx: Context, locations: Vec<MapLocation>) -> Result<(), String> {
+    let locations = locations
+        .into_iter()
+        .map(|(id, location_type, name, pos_asl)| {
+            let id = validate_id("location", id)?;
+            Ok(convert::location_from_parts(
+                id,
+                &location_type,
+                name,
+                pos_asl,
+            ))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    with_server(&ctx, |handle| {
+        handle.state().set_locations(locations);
+        Ok(())
+    })
+}
+
 /// Rejects the ids a nil or null source produces. SQF stringifies nil as
 /// `any` and a null object's `netId` is empty, and neither is a real id.
 /// Release builds of `arma-rs` already refuse an unquoted `any` while parsing
@@ -236,6 +260,8 @@ fn cmd_group_upsert(
     ctx: Context,
     id: String,
     side: String,
+    name: String,
+    player_controlled: bool,
     readiness: [f32; 3],
     has_task: bool,
     waypoints: Vec<(String, [f64; 3])>,
@@ -245,9 +271,8 @@ fn cmd_group_upsert(
     let side = convert::side_from_str(&side)?;
     let waypoints = waypoints
         .into_iter()
-        .map(|(waypoint_type, position)| proto::Waypoint {
-            r#type: convert::waypoint_type_from_str(&waypoint_type) as i32,
-            position: Some(convert::position_from_asl(position)),
+        .filter_map(|(waypoint_type, position)| {
+            convert::waypoint_from_parts(&waypoint_type, position)
         })
         .collect();
     let units = units
@@ -274,6 +299,8 @@ fn cmd_group_upsert(
                 has_task,
                 waypoints,
                 units: Vec::new(),
+                name,
+                player_controlled,
             },
             units,
         );

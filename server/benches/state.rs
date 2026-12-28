@@ -113,6 +113,8 @@ fn make_group(id: &str) -> Group {
         has_task: false,
         waypoints: Vec::new(),
         units: Vec::new(),
+        name: String::new(),
+        player_controlled: false,
     }
 }
 

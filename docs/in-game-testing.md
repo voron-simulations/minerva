@@ -49,28 +49,69 @@ real client end to end.
   SUCCESS.
 - After that click-to-move, SunTzu shows the commanded waypoint on the group, and a group
   nobody commanded shows none (Arma's implicit start waypoint is not reported).
-- **Supported commands**: SunTzu's UI can only build Move, SearchAndDestroy and Patrol, and
-  the server has no gRPC reflection, so check the rest with [grpcurl](https://github.com/fullstorydev/grpcurl),
-  from the repo root (the `.proto` files supply the schema). `supportedCommands` should list
-  exactly `COMMAND_KIND_MOVE`, `COMMAND_KIND_SEARCH_AND_DESTROY` and `COMMAND_KIND_PATROL`:
-
-  ```sh
-  grpcurl -plaintext -import-path proto -proto minerva/v1/simulation.proto \
-    127.0.0.1:50051 minerva.v1.SimulationService/GetSimulationInfo
-  ```
-
-  A DefendZone command should answer `COMMAND_RESULT_FAILURE` with the reason `not supported`
-  and place no waypoint in Arma (the group id can be any non-empty string, since the kind is
-  refused before the group is looked up; `docs/adapter.md`):
-
-  ```sh
-  grpcurl -plaintext -import-path proto -proto minerva/v1/commands.proto \
-    -d '{"defend_zone": {"group_id": "g1", "zone_id": "z1"}}' \
-    127.0.0.1:50051 minerva.v1.CommandService/SendCommand
-  ```
+- **Commands, names and locations**: see the next section.
 - Restart the mission preview: SunTzu's map clears and repopulates from the fresh
   simulation state, rather than showing stale groups from the previous run.
 - **Large-group check**: the crewed tank's group and the 8-man squads should all push
   without a `callExtension` argument-size error in the `.rpt`; watch the frame time in the
   debug console (`diag_fps`/`diag_frameNo`) while previewing to sanity-check
   `fnc_pushGroup.sqf`'s per-frame cost isn't visible against everything else running.
+
+## Commands, names and locations
+
+These checks use [`buf curl`](https://buf.build/docs/curl/usage/) from the repo root, because
+SunTzu may not offer every command and the server has no gRPC reflection (the `.proto` files
+supply the schema). On a dedicated server the `[minerva]` lines are in the journal:
+`journalctl -fu <unit> | grep '\[minerva\]'`. Define two helpers:
+
+```sh
+ADDR=http://127.0.0.1:50051
+rpc() { buf curl --schema proto --protocol grpc --http2-prior-knowledge -d "$2" "$ADDR/minerva.v1.$1"; }
+send() { rpc CommandService/SendCommand "$1"; }
+```
+
+VR has no named places, so run the location and zone checks on Altis or another real map (any
+mission with an AI group will do).
+
+1. **Names and player control.** `rpc GroupService/ListGroups '{}'`. Every group has the `name`
+   the game shows for it. A group you lead as a player has `playerControlled: true` (the field
+   is left out when false); one that you are in but an AI leads does not. Take two AI group ids
+   from here for `$G` and `$H` below.
+2. **Supported commands.** `rpc SimulationService/GetSimulationInfo '{}'` lists the kinds
+   `MOVE`, `SEARCH_AND_DESTROY`, `DEFEND_ZONE`, `PATROL`, `SUPPORT` and `STOP`.
+3. **Locations.** `rpc LocationService/ListLocations '{}'`. On Altis: `Kavala` and the other
+   towns with correct names (accents intact) and positions; `airfield:main` and the secondary
+   airfields with `CAPABILITY_AIRPORT`, each on a runway. The journal has one
+   `locations: <n> published` line with the same count. On VR the list is empty, or if not, note
+   what is in it. Restart the mission: the ids are the same.
+4. **DefendZone by position.** `send '{"defend_zone": {"group_id": "'$G'", "position": {"x": 1000, "y": 1000}}}'`,
+   with a point near the group. It returns SUCCESS, the group walks there and stays;
+   `rpc GroupService/GetGroup '{"id": "'$G'"}'` shows one `WAYPOINT_TYPE_GUARD` waypoint and
+   `hasTask: true`, also minutes after arrival. Put an enemy in view: the group fights but
+   does not leave for good.
+5. **DefendZone by zone.** `send '{"defend_zone": {"group_id": "'$G'", "zone_id": "Kavala"}}'`:
+   the same, at the town's center. With `"zone_id": "nowhere"` it returns
+   `COMMAND_RESULT_FAILURE`, `unknown zone nowhere`, and the group keeps its previous order.
+   With neither `zone_id` nor `position` the call itself fails with `invalid_argument`.
+6. **Support.** `send '{"support": {"supporter_group_id": "'$G'", "supported_group_id": "'$H'", "support_type": "medical"}}'`.
+   The journal has `support: <a> follows <b> (type: medical)` and G moves to about 15 m from
+   H's leader. Send H somewhere 300 m away with a Move: G sets off again within about 5 s of H
+   having gone 25 m, and arrives after it. Check that G keeps moving in between rather than
+   stopping at each new leg, and that a vehicle supporting infantry does not run anyone over.
+7. **Support ends.** While G follows, send G a Move: it goes there and stays there when H moves
+   on. Start the Support again and delete or kill all of H: within 5 s the journal has
+   `support: ... stopped following ...: a group is gone`, once, and G finishes its leg. A Support
+   naming an unknown group returns `unknown supported group <id>`, and one naming the
+   group itself fails with `invalid_argument`.
+8. **Stop.** Send G a Move far away, and while it walks `send '{"stop": {"group_id": "'$G'"}}'`.
+   It halts within seconds instead of finishing the walk, and within a few more seconds
+   `GetGroup` shows no `waypoints` and no `hasTask`. Then send a Move again: the group obeys it,
+   and the Move's waypoint is not deleted. Repeat with the tank, with a helicopter in flight
+   (it hovers), and with a group that is following another (it does not set off again when H
+   moves).
+9. **Looped patrol.** `send '{"patrol": {"group_id": "'$G'", "loop": true, "waypoints": [{"x": 1000, "y": 1000}, {"x": 1100, "y": 1000}]}}'`.
+   `GetGroup` shows exactly two `WAYPOINT_TYPE_MOVE` waypoints, none unspecified, and the group
+   keeps going around.
+10. **Groups the server does not run.** Repeat 4, 6 and 8 for a group on a headless client,
+    if there is one: it behaves the same. For a group you lead, the commands return SUCCESS and
+    the waypoints appear on your map, but nothing moves you.

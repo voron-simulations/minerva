@@ -7,11 +7,16 @@ class CfgFunctions {
         class COMPONENT {
             PATHTO_FNC(call);
             PATHTO_FNC(pushGroup);
+            PATHTO_FNC(pushLocations);
             PATHTO_FNC(vehicleOwner);
             PATHTO_FNC(schedulePush);
             PATHTO_FNC(requestGroupPush);
             PATHTO_FNC(onCallback);
             PATHTO_FNC(executeCommand);
+            PATHTO_FNC(clearOrders);
+            PATHTO_FNC(startRoute);
+            PATHTO_FNC(followGroup);
+            PATHTO_FNC(updateSupports);
         };
     };
 };
