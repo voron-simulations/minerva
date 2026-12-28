@@ -30,12 +30,6 @@
 // waypoint itself, so it cannot outlive it.
 #define STOP_WAYPOINT_NAME QGVAR(stop)
 
-// Name of the waypoints that only break up a long leg (fnc_addRoute), by which
-// fnc_pushGroup keeps them from being reported as orders, and how close in
-// meters a group must come to one to go on to the next.
-#define VIA_WAYPOINT_NAME QGVAR(via)
-#define VIA_COMPLETION_RADIUS 30
-
 // Where the group's name is in the group:upsert arguments (fnc_pushGroup), for
 // fnc_call to keep it out of the log. Change the two together.
 #define UPSERT_NAME_INDEX 2

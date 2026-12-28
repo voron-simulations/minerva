@@ -64,53 +64,5 @@ fn bench_group_upsert(c: &mut Criterion) {
     });
 }
 
-/// The most waypoints the addon adds to a route (`MAX_ADDED` in `route.rs`),
-/// which then travel with every push of the group.
-const VIAS: usize = 100;
-
-fn bench_group_upsert_split_route(c: &mut Criterion) {
-    let extension = init().testing();
-    let (_, code) = extension.call("start", Some(vec![quoted("127.0.0.1:0")]));
-    assert_eq!(code, 0);
-
-    let vias = (0..VIAS).map(|i| format!(r#"["VIA",[{}.5,20000.5,100.5]]"#, 10_000 + i * 100));
-    let waypoints: Vec<String> = vias
-        .chain([r#"["MOVE",[20000.5,20000.5,100.5]]"#.to_string()])
-        .collect();
-    let waypoints = format!("[{}]", waypoints.join(","));
-    let units = units_arg();
-    c.bench_function("group_upsert_split_route", |b| {
-        b.iter(|| {
-            let args = vec![
-                quoted("g1"),
-                quoted("WEST"),
-                quoted("Alpha 1-1"),
-                "false".to_string(),
-                "[1,1,1]".to_string(),
-                "false".to_string(),
-                "1".to_string(),
-                waypoints.clone(),
-                units.clone(),
-            ];
-            black_box(extension.call("group:upsert", Some(args)));
-        });
-    });
-}
-
-fn bench_route_split(c: &mut Criterion) {
-    let extension = init().testing();
-    c.bench_function("route_split", |b| {
-        b.iter(|| {
-            let args = ["[0.5,0.5]", "[[30000.5,30000.5]]", "false"].map(str::to_string);
-            black_box(extension.call("route:split", Some(args.to_vec())));
-        });
-    });
-}
-
-criterion_group!(
-    benches,
-    bench_group_upsert,
-    bench_group_upsert_split_route,
-    bench_route_split
-);
+criterion_group!(benches, bench_group_upsert);
 criterion_main!(benches);

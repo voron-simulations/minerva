@@ -59,8 +59,6 @@ in one frame. A turn only calls the extension if something changed:
   the same as a one-way one. `HOLD` is reported as `WAYPOINT_TYPE_GUARD`.
 - Arma keeps waypoints a group has completed. Only the current one and those after it are
   reported, and none once the route is done. A route that repeats is always reported whole.
-- The waypoints that the addon adds to split a long leg (see Commands) are never reported.
-  Clients see the route as it was ordered.
 - `Group.has_task` is true while a waypoint is left to complete or the group is supporting
   another one. So a supporter that has caught up has a task but no waypoints.
 
@@ -115,7 +113,6 @@ hold ids and class names, never the name of a group, unit or player:
 | Line | When |
 | --- | --- |
 | `[minerva] diag: unit t=<s> why=<why> g=<group> u=<unit> ...` | One per living member of a group. `why=tick`: every 10 s, for each group with a waypoint left to complete or a running Support, but not for a stopped one. `why=before:<kind>` and `why=after:<kind>`: for a commanded group, just before the command changes its orders and 2 s later. A Support that is refused because the supported group is gone has both too. |
-| `[minerva] diag: route t=<s> g=<group> ordered=<n> placed=<p> dropped=<d>` | One per `Move`, `SearchAndDestroy`, `DefendZone` and `Patrol` carried out. `<n>` is the number of points ordered, `<p>` the number of Arma waypoints placed for them, including the `CYCLE` that ends a looped patrol, and `<d>` how many points for splitting long legs were left out because of a shoreline. Not capped. |
 | `[minerva] diag: kill t=<s> id=<id> type=<class> tracked=<n> leaders=<group>@<m>,...` | Whenever Arma reports something killed, with the distance in meters to the leader of each of the `<n>` groups that `why=tick` covers, `-` if there are none. At most 20 groups are listed. |
 | `[minerva] diag: cap t=<s> kind=<kind> omitted=<n>` | At the end of a 10 s interval in which `<n>` lines were left out. `<kind>` is `tick`, `command` or `kill`. |
 
@@ -127,7 +124,7 @@ is an empty value:
 | `t` | Mission time in seconds. It stands still while the game is paused. |
 | `lead` | `1` for the group's leader. |
 | `local` | `<1 or 0>/<owner>`: whether this server runs the unit's AI, and the network id of the machine that does. |
-| `wp` | `<currentWaypoint>/<count>`. Arma counts the implicit start waypoint 0, so `1/2` is a group on its only waypoint, and equal numbers mean the route is done. Waypoints that split a long leg count too. |
+| `wp` | `<currentWaypoint>/<count>`. Arma counts the implicit start waypoint 0, so `1/2` is a group on its only order, and equal numbers mean the route is done. |
 | `sup` | `1` while the group is supporting another one. |
 | `cmode`, `smode`, `form` | The group's `combatMode`, `speedMode` and `formation`. |
 | `beh`, `cmd`, `ready`, `stopped` | The unit's `behaviour`, `currentCommand`, `unitReady` and `stopped`. |
@@ -203,20 +200,6 @@ Arma's AI does on contact; the points on `Stop` and `Move` below have what was s
   is carried out, or refused, within a frame or so.
 - `Move`/`SearchAndDestroy`/`Patrol` place normal `"MOVE"`/`"SAD"` waypoints. A present `z` in a
   `CommandTarget` is placed as an exact ASL altitude (`addWaypoint` with a radius of -1).
-- **Long legs are split.** Vehicle groups were seen to stand still for minutes after some orders, and
-  the suspicion is that Arma fails to plan a path over a long leg. This is a mitigation being
-  tried, not a known fix: it has not been checked in the game, and a few legs of about 650 m
-  worked without it. For `Move`, `SearchAndDestroy`, `DefendZone` and `Patrol`, a leg longer than
-  500 m gets extra `"MOVE"` waypoints that cut it into equal parts of at most 500 m, in a straight
-  line on the surface. Legs are measured in the map plane: from the group's leader to the first
-  point, between the points, and back to the first point of a looped patrol. The ordered points
-  keep their type and exact place. A group goes on from an extra waypoint once it is within 30 m.
-  - A route gets at most 100 extra waypoints. To keep to that, the parts are longer than 500 m on a
-    route of more than 50 km in total.
-  - Extra waypoints on water are left out for groups on land, and those on land for a group whose
-    leader is aboard a ship that the group crews. That part of the leg is then longer than 500 m.
-  - A group that crews any aircraft, flying or landed, gets none, nor do `Support` and `Stop`.
-  - They are not reported to clients, but a player in the group and a Zeus can see them.
 - A Move to a point in open water is accepted for a group that cannot swim or sail there. It ends
   early, at the shore: in a live test the leader stopped about 130 m short of the target. The order
   is then over, as if the group had arrived.

@@ -15,7 +15,6 @@ class CfgFunctions {
             PATHTO_FNC(onCallback);
             PATHTO_FNC(executeCommand);
             PATHTO_FNC(clearOrders);
-            PATHTO_FNC(addRoute);
             PATHTO_FNC(startRoute);
             PATHTO_FNC(targetPosition);
             PATHTO_FNC(followGroup);

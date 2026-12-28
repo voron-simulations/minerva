@@ -8,16 +8,14 @@ directory; `cargo` commands run from the repo root, `hemtt` from here.
 
 - `src/lib.rs` — the `#[arma] fn init()` entry point and the command handlers arma-rs
   routes SQF `callExtension` calls to (`start`, `stop`, `reset`, `sim:info`, `sim:state`, `sim:locations`,
-  `route:split`, `group:upsert`/`remove`, `unit:remove`, `command:ack`, `diagnostics`). Global state is a
-  `Mutex<Option<ServerHandle>>` — commands other than `start`, `diagnostics` and `route:split` fail with
+  `group:upsert`/`remove`, `unit:remove`, `command:ack`, `diagnostics`). Global state is a
+  `Mutex<Option<ServerHandle>>` — commands other than `start` and `diagnostics` fail with
   "not started" until it's set. There is no `unit:upsert`: a unit's state only ever arrives embedded in
   its group's `group:upsert` (see below) -- `unit:remove` stays standalone, for the
   immediate removal `XEH_postInit.sqf`'s `EntityKilled`/`EntityDeleted` handlers send.
 - `src/convert.rs` — Arma value <-> protocol/domain type conversions (side strings, unit
   category, waypoints, map locations, damage->health, wind vector -> speed/direction, Arma `date` -> unix time,
   `unit_from_parts` building the `Unit` embedded in a `group:upsert`).
-- `src/route.rs` — where to put the extra waypoints ("vias") that split a route's long legs. SQF
-  asks for them with `route:split` when it carries out a command.
 - `src/sink.rs` — `ArmaCommandSink`: turns a dispatched `minerva_server::Command` into an
   `ExtensionCallback` (`context.callback_data("minerva", "command", [id, type, groupId, ...])`),
   picked up by `fnc_onCallback`/`fnc_executeCommand` on the SQF side. Its `SUPPORTED` list
@@ -37,9 +35,7 @@ directory; `cargo` commands run from the repo root, `hemtt` from here.
   `fnc_hasLivingMember.sqf` is the test for a group that can still take orders.
   `fnc_targetPosition.sqf` picks the height for a target that came without one.
   `fnc_executeCommand.sqf` carries out commands; each case starts from `fnc_clearOrders.sqf`,
-  which also ends a running Support, so orders cannot pile up. All but Support and Stop then
-  place their waypoints through `fnc_addRoute.sqf`, which adds the vias and leaves out those on the
-  wrong side of a shoreline. A Support is a series of MOVE
+  which also ends a running Support, so orders cannot pile up. A Support is a series of MOVE
   legs that `fnc_updateSupports.sqf`, a per-frame handler, renews through
   `fnc_followGroup.sqf`.
   The `fnc_diag*.sqf` files are the opt-in AI diagnostics log. `fnc_diagStart.sqf` registers all
@@ -55,8 +51,7 @@ directory; `cargo` commands run from the repo root, `hemtt` from here.
 included, with `currentWaypoint` as the engine counts it (from index 0). `orders_from_route` in
 `src/convert.rs` derives `has_task` and the waypoints to report from these, because Rust can be
 tested and SQF cannot. The type is `waypointType`, except `STOP` for the `HOLD` that a Stop leaves
-(recognized by its waypoint name) and `VIA` for a waypoint that
-only splits a long leg (likewise). Neither is reported.
+(recognized by its waypoint name), which is not reported.
 
 
 `units` is `[[id, kind, type, posASL, dir, velocity, damage], ...]` -- no `group_id` per
@@ -88,7 +83,7 @@ changes are picked up with no version bump.
 
 ## Testing
 
-- `cargo test -p minerva-arma3` — unit tests (`src/lib.rs`, `src/convert.rs`, `src/route.rs`) plus
+- `cargo test -p minerva-arma3` — unit tests (`src/lib.rs`, `src/convert.rs`) plus
   `tests/extension.rs`, which drives the extension through `arma_rs`'s `testing::Extension`
   (i.e. exactly the string-marshalled calls SQF would make) and, for the gRPC-facing tests,
   a real tonic client against the server `start` actually binds. `tests/listen_addr_env.rs`
@@ -98,9 +93,8 @@ changes are picked up with no version bump.
   parsing, plus one that only exists in release (see Gotchas). CI runs debug only, so run this
   after changing a call's arguments.
 - `cargo bench -p minerva-arma3` — `benches/extension.rs`, the full `group:upsert` call path
-  (marshalling + `StateCache` write) for a 12-man-squad-plus-vehicle group, the usual large
-  call `fnc_pushGroup.sqf` makes, at most once per group per its turn in the push cycle. The same with the
-  most vias a route can have, and `route:split` for such a route.
+  (marshalling + `StateCache` write) for a 12-man-squad-plus-vehicle group, since that's the largest
+  single call `fnc_pushGroup.sqf` makes, at most once per group per its turn in the push cycle.
 - `cargo llvm-cov --workspace --exclude minerva-dcs-module --all-features --ignore-filename-regex 'server/src/gen/'` —
   coverage with the same flags as CI, which posts a summary to the job summary.
 - `hemtt check` (from this directory) — lints the SQF (`.hemtt/lints.toml`) and rapifies the
