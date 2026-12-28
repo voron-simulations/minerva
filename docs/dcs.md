@@ -47,8 +47,22 @@ adapter tries again every 10 seconds.
 
 ## State
 
-A sweep over all groups takes about a second. It takes longer if reading the groups would cost
-the simulation more than about 2 ms per tick, and never covers more than 64 groups per tick.
+Groups are read in sweeps, spread over ticks of 100 ms. A sweep takes one to two seconds, and
+longer if reading at that pace would cost the simulation more than about 2 ms per tick. That
+figure is a target for reading groups and airbases, based on what they cost so far, not a limit
+on a whole tick. It leaves out:
+
+- listing what there is, which takes one tick per side and one for the airbases, each with a
+  single call to DCS
+- carrying out orders, at most 8 per tick. Every other tick with orders reads nothing.
+- the start of a mission, when all airbases and unit positions are read at once
+
+No more than 64 groups are published or removed per tick, nor within 50 ms of real time when
+DCS runs faster than that. The end of a mission is the exception described above.
+
+A group that cannot be read, or has a value that makes no sense, keeps its last state until it
+can be read again. The problem is logged, and other groups are not affected. An airbase like
+that is left out.
 
 | Contract | DCS |
 | --- | --- |
@@ -59,9 +73,9 @@ the simulation more than about 2 ms per tick, and never covers more than 64 grou
 | `side` | Red is `OPFOR`, blue `BLUFOR`, neutral `INDEPENDENT`. |
 | `Unit.category` | From the group's category. Ground units are `INFANTRY` if they have DCS's `Infantry` attribute, otherwise `VEHICLE`. Trains are `VEHICLE`. |
 | `fuel_state` | Mean over an aircraft group, where full internal tanks or more count as 1. Always 1 for others: DCS has no fuel model for them. |
-| `health_state`, `HealthState.health` | Current life divided by initial life. |
+| `health_state`, `HealthState.health` | Current life divided by initial life, for a group the mean over the units that are left: a group that lost 9 of 10 tanks is at 1 if the last one is intact. Burning vehicles and ships are at 0 until they explode. |
 | `ammo_state` | Always 1. |
-| `player_controlled` | A player controls any unit of the group, not only its leader. |
+| `player_controlled` | A player controls the group's first unit in play, which counts as its leader. |
 | `waypoints`, `has_task` | What is left of the last route given through Minerva. DCS does not tell scripts about routes, so those from the mission editor or other scripts are not reported, nor is it noticed when a script changes the group's orders. |
 | `Location` | Airdromes, with `CAPABILITY_AIRPORT`, and helipads and FARPs without capabilities. The owner is unspecified while an airbase is contested. Refreshed every 10 s. Ships that aircraft can land on are groups, not locations. |
 | `simulation_time` | The mission's date and clock, in the map's local time but encoded as if it were UTC. |
@@ -90,17 +104,27 @@ position is needed.
   gives no acknowledgement and can drop a task silently.
 - An aircraft target without `z` is flown to at the current altitude, but at least 300 m above
   the ground at the target. The terrain on the way is not considered.
-- An order is refused if the group is gone, has a player in it, or first appeared less than 2 s
-  ago: DCS can crash when a group gets a task right after it spawned. `STOP` is also refused for
-  an aircraft on the ground.
-- Aircraft on the ground accept `MOVE` and `PATROL`, but nobody knows yet whether they take off.
-- A looped patrol is given to the group again each time it nears the last waypoint, so it ends
-  if the group is then refused for one of the reasons above. A loop over one waypoint is a move.
+- An order is refused if the group is gone or first appeared less than 2 s ago: DCS can crash
+  when a group gets a task right after it spawned.
+- An order is also refused if a player is anywhere in the group, even if `player_controlled` is
+  false because the player does not lead it.
+- `MOVE` and `PATROL` are refused while the first aircraft of a group is on the ground. It
+  would need a route that begins with a takeoff, and one placed as uncontrolled also a `Start`
+  command. The adapter sends neither.
+- `STOP` for an aircraft on the ground drops its route and clears its task with `resetTask`.
+- A route has at most 100 waypoints. Longer ones are refused.
+- A looped patrol is given to the group again each time it nears the last waypoint, but not
+  within 10 s of the last time. It ends if the group is then refused for one of the reasons
+  above. A loop over one waypoint is a move.
+- A looped patrol is refused if all its waypoints are within the distance below of the first,
+  since the group would always count as having finished it.
 - A waypoint counts as reached within 100 m for ground groups, 500 m for ships and helicopters
   and 3 km for planes.
-- An order that DCS has not picked up 1 s before the command times out is dropped, so an order
-  reported as timed out is never started later. This matters while the mission is paused, which
-  a server may do whenever no player is connected.
+- An order fails if its tasks are not ready 1 s before the command times out. This is checked
+  when the order is picked up and again right before DCS gets the tasks. An order reported as
+  timed out can therefore only have been carried out if DCS took longer than that second to
+  accept the tasks. This matters while the mission is paused, which a server may do whenever no
+  player is connected.
 
 ## Unconfirmed facts about DCS
 
@@ -118,6 +142,7 @@ itself.
 | `ETA`, `ETA_locked` and `speed_locked` with these values make the group keep the given speed | Groups move at the wrong speed |
 | The first point of a new route may be the group's own position | Groups turn back or skip a waypoint |
 | `Hold` followed by `StopRoute` halts a ground group for good, and `StopRoute` with `false` releases it | Stop or the next Move has no effect |
+| `resetTask` makes an aircraft on the ground stay there, also one that is taxiing | Stop reports success, but the aircraft goes on with its earlier route |
 | A ship stops when its route has one point and speed 0 | Ships drift on |
 | A group's first unit is its leader, also after losses | Patrols lose track of where the group is |
 | `isActive` is false for all units of a group not yet activated, and dead units fail `isExist` | Groups appear too early, or reading them fails |
@@ -125,10 +150,23 @@ itself.
 | Every spawn raises `S_EVENT_BIRTH`, with the unit as its initiator | A group that reuses a name can get a task too early |
 | `getWind` points to where the wind blows, in m/s, and `getVelocity` is in m/s | Wrong wind or velocity |
 | `land.getHeight` over water is 0 or the sea floor | Aircraft fly too low over water |
+| The game process holds a `lua.dll` that exports the Lua 5.1 API | The module does not load |
+| Nothing unloads the module while the server's threads run. The hook keeps it loaded; nothing else does | Without a working hook script DCS can crash when a mission ends |
+| `os.clock` counts real time, as it does with Microsoft's C library | The pace of reading does not adapt |
 | An error raised in a timer or event callback ends only that callback | None expected; the scripts catch their own |
 
 The 2 second rule and the behavior of paused servers come from experience reports; the
 documentation only says that some delay is needed.
+
+## Open work
+
+- **Windows build.** By default `mlua` links to `lua51.dll` on Windows, while DCS is believed to
+  ship `lua.dll`. `LUA_LIB_NAME` sets the name at build time.
+- **Keeping the module loaded.** The module should pin itself in the process, so that unloading
+  it does not depend on the hook script.
+- **Installer.** The line in `MissionScripting.lua` has to be `pcall(dofile, path)`. A plain
+  `dofile` raises an error if the file is missing, which would skip the sanitise block.
+- **Takeoff.** Routes for aircraft on the ground.
 
 ## Live checklist
 
@@ -146,7 +184,8 @@ ship and a player-flown aircraft, then on a dedicated server.
 6. **Ground group.** Move; Stop on the way; Move again; looped Patrol for two laps; Stop.
 7. **Ship.** The same.
 8. **Plane.** Move without and with `z`; it orbits at the target. Looped Patrol for two laps.
-   Stop. Repeat Move with a plane parked on a runway.
+   Stop. Order a parked plane to move, which is refused. Stop it while it taxis; it stays on
+   the ground.
 9. **Helicopter.** The same.
 10. **Player.** An order to the player's group is refused.
 11. **Fresh group.** Spawn a group from a script and order it to move at once. The order is
@@ -156,5 +195,9 @@ ship and a player-flown aircraft, then on a dedicated server.
     server that paused because it is empty.
 13. **Restarts.** Restart the mission five times. The server answers after each, on the same
     address, without groups from earlier missions.
-14. **Load.** In the largest mission available, compare the frame rate with and without the
+14. **Multiplayer client.** Join a server from a PC that has the adapter installed. Check
+    whether `dcs.log` shows the mission script running and a port being opened there, which
+    should not happen.
+15. **Without the hook.** Remove the hook script and end a mission. Note whether DCS crashes.
+16. **Load.** In the largest mission available, compare the frame rate with and without the
     adapter, and measure how long a tick takes.

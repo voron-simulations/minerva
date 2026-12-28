@@ -22,8 +22,10 @@ otherwise add it to the list of unconfirmed facts in `../docs/dcs.md`.
 - **Nothing may escape `lua/minerva-mission.lua`.** It runs before the block in
   `MissionScripting.lua` that takes `os`, `io` and `lfs` away from missions, and an error would
   stop that block from running. Capture whatever that block removes while the file loads.
-- **At most 64 groups are published or removed per tick** (`src/budget.rs`), so that a burst
-  does not abort subscribers.
+- **At most 64 groups are published or removed per tick**, and per 50 ms of real time
+  (`src/budget.rs`), so that a burst does not abort subscribers.
+- **One bad value must not affect anything else.** Lists that come from the engine or from
+  clients are converted item by item, and a failure is reported for that item only.
 - `unwrap`/`expect` are denied by clippy: a panic could take DCS down. Tests use the `expect`
   helpers in `tests/common/mod.rs`.
 
@@ -53,7 +55,8 @@ cargo test -p minerva-dcs          # also prints the line coverage of the Lua fi
 cargo bench -p minerva-dcs
 cargo clippy -p minerva-dcs-module --all-targets -- -D warnings
 cargo build -p minerva-dcs-module
-(cd dcs && luacheck lua tests/common)
+lua5.1 dcs/module/tests/load.lua target/debug   # loads the built module; needs Linux
+(cd dcs && luacheck lua tests/common module/tests)
 ```
 
 - `tests/adapter.rs` runs the shipped Lua files against `tests/common/dcs_mock.lua` and talks
@@ -62,5 +65,7 @@ cargo build -p minerva-dcs-module
 - The mock records every use of an API it does not define, even inside a `pcall`, and the test
   fails. It also rejects malformed tasks and orders to groups that just spawned. When a script
   needs more of DCS, add it to the mock after checking the documentation.
+- In the mock, `os.clock` only moves with `mock.speed` and the costs a test sets, so pacing does
+  not depend on the machine.
 - Tests listen on port 0 through a configuration file of their own. Unset
   `MINERVA_LISTEN_ADDR` before running them, since it overrides that.
