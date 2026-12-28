@@ -262,18 +262,14 @@ fn cmd_group_upsert(
     name: String,
     player_controlled: bool,
     readiness: [f32; 3],
-    has_task: bool,
+    is_supporting: bool,
+    current_waypoint: i64,
     waypoints: Vec<(String, [f64; 3])>,
     units: Vec<GroupUpsertUnit>,
 ) -> Result<(), String> {
     let id = validate_id("group", id)?;
     let side = convert::side_from_str(&side)?;
-    let waypoints = waypoints
-        .into_iter()
-        .filter_map(|(waypoint_type, position)| {
-            convert::waypoint_from_parts(&waypoint_type, position)
-        })
-        .collect();
+    let orders = convert::orders_from_route(is_supporting, current_waypoint, waypoints);
     let units = units
         .into_iter()
         .map(
@@ -295,8 +291,8 @@ fn cmd_group_upsert(
                     ammo_state: readiness[1],
                     health_state: readiness[2],
                 }),
-                has_task,
-                waypoints,
+                has_task: orders.has_task,
+                waypoints: orders.waypoints,
                 units: Vec::new(),
                 name,
                 player_controlled,

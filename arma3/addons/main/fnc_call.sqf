@@ -28,7 +28,12 @@ if (_failed) exitWith {
     // 3N) can only be diagnosed by seeing what the extension was handed. They
     // are capped so one large group:upsert can't flood the log; the explicit
     // min avoids relying on select clamping a length past the string's end.
-    private _argsText = str _args;
+    private _loggedArgs = +_args;
+    // A player can name their group after themselves, so the name stays out.
+    if (_function isEqualTo "group:upsert") then {
+        _loggedArgs set [UPSERT_NAME_INDEX, "<redacted>"];
+    };
+    private _argsText = str _loggedArgs;
     _argsText = _argsText select [0, 400 min count _argsText];
     diag_log format [
         "[minerva] call '%1' failed: errcode %2 (%3), retcode %4, result: %5, args: %6",

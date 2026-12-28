@@ -20,5 +20,9 @@ private _standoff = SUPPORT_STANDOFF min (_target distance2D _leader);
 (_supporter addWaypoint ([_supporter, _x, _y] call FUNC(targetPosition))) setWaypointType "MOVE";
 [_supporter] call FUNC(startRoute);
 
-// After fnc_clearOrders, which forgets the pair.
-GVAR(supports) set [_supporter call BIS_fnc_netId, [_supporter, _supported, getPosASL _target]];
+// After fnc_clearOrders, which forgets the pair. The supported group's id is
+// kept because it is logged when that group is gone, too late to ask for it.
+GVAR(supports) set [
+    _supporter call BIS_fnc_netId,
+    [_supporter, _supported, _supported call BIS_fnc_netId, getPosASL _target]
+];

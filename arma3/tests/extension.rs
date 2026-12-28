@@ -75,7 +75,8 @@ fn units_literal(units: &[String]) -> String {
 }
 
 /// A full `group:upsert` call's args: id, side, name, not player-controlled,
-/// readiness (full/idle), no task, no waypoints, and `units` (pass `"[]"` for none).
+/// readiness (full), not supporting, current waypoint 1 (past the end of an
+/// empty route, i.e. idle), no waypoints, and `units` (pass `"[]"` for none).
 fn group_upsert_args(id: &str, side: &str, units: &str) -> Vec<String> {
     vec![
         quoted(id),
@@ -84,6 +85,7 @@ fn group_upsert_args(id: &str, side: &str, units: &str) -> Vec<String> {
         "false".to_string(),
         "[1,1,1]".to_string(),
         "false".to_string(),
+        "1".to_string(),
         "[]".to_string(),
         units.to_string(),
     ]
@@ -357,8 +359,10 @@ async fn group_upsert_reports_name_player_control_and_waypoints() {
     let mut args = group_upsert_args("g1", "WEST", "[]");
     args[2] = r#""Alpha ""One"", [HQ""#.to_string();
     args[3] = "true".to_string();
-    // What the addon sends for a looped patrol of two points.
-    args[6] = r#"[["MOVE",[1,2,3]],["MOVE",[4,5,6]],["CYCLE",[1,2,3]]]"#.to_string();
+    // What the addon sends for a looped patrol of two points that is on its
+    // way to the second: both must still be reported.
+    args[6] = "2".to_string();
+    args[7] = r#"[["MOVE",[1,2,3]],["MOVE",[4,5,6]],["CYCLE",[1,2,3]]]"#.to_string();
     let (result, code) = extension.call("group:upsert", Some(args));
     assert_eq!(code, 0, "{result}");
 
@@ -367,6 +371,7 @@ async fn group_upsert_reports_name_player_control_and_waypoints() {
     let group = expect_some(listed.groups.into_iter().next());
     assert_eq!(group.name, r#"Alpha "One", [HQ"#);
     assert!(group.player_controlled);
+    assert!(group.has_task);
     assert_eq!(
         group
             .waypoints
@@ -378,6 +383,76 @@ async fn group_upsert_reports_name_player_control_and_waypoints() {
             (WaypointType::Move, Some(4.0)),
         ]
     );
+}
+
+/// The route fields as SQF sends them, and what a client then sees.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn group_upsert_reports_only_orders_still_to_carry_out() {
+    let extension = init().testing();
+    let (bound, code) = extension.call("start", Some(vec![quoted("127.0.0.1:0")]));
+    assert_eq!(code, 0);
+    let mut groups = expect(GroupServiceClient::connect(format!("http://{bound}")).await);
+
+    let route = r#"[["MOVE",[1,2,3]],["SAD",[4,5,6]]]"#;
+    // (supporting, current waypoint, waypoints) -> (has_task, reported x).
+    let cases = [
+        ("false", "1", route, true, vec![1.0, 4.0]),
+        ("false", "2", route, true, vec![4.0]),
+        ("false", "3", route, false, vec![]),
+        ("true", "3", route, true, vec![]),
+        ("false", "1", r#"[["STOP",[7,8,9]]]"#, false, vec![]),
+    ];
+    for (supporting, current, waypoints, has_task, reported) in cases {
+        let mut args = group_upsert_args("g1", "WEST", "[]");
+        args[5] = supporting.to_string();
+        args[6] = current.to_string();
+        args[7] = waypoints.to_string();
+        let (result, code) = extension.call("group:upsert", Some(args));
+        assert_eq!(code, 0, "{result}");
+
+        let listed = expect(groups.list_groups(ListGroupsRequest { side: None }).await);
+        let group = expect_some(listed.into_inner().groups.into_iter().next());
+        let xs: Vec<f64> = group
+            .waypoints
+            .iter()
+            .filter_map(|waypoint| waypoint.position.map(|p| p.x))
+            .collect();
+        assert_eq!(
+            (group.has_task, xs),
+            (has_task, reported),
+            "supporting {supporting}, current {current}, {waypoints}"
+        );
+    }
+}
+
+/// The addon removes a group whose last member died and upserts it again if it
+/// regains one: a client must see it go, get a clear refusal, and see it return.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_removed_group_refuses_commands_and_can_reappear() {
+    let extension = init().testing();
+    let (bound, code) = extension.call("start", Some(vec![quoted("127.0.0.1:0")]));
+    assert_eq!(code, 0);
+    let mut groups = expect(GroupServiceClient::connect(format!("http://{bound}")).await);
+    let mut commands = expect(CommandServiceClient::connect(format!("http://{bound}")).await);
+    let upsert = || extension.call("group:upsert", Some(group_upsert_args("g1", "WEST", "[]")));
+
+    assert_eq!(upsert().1, 0);
+    let (removed, code) = extension.call("group:remove", Some(vec![quoted("g1")]));
+    assert_eq!((removed.as_str(), code), ("true", 0));
+    let listed = expect(groups.list_groups(ListGroupsRequest { side: None }).await).into_inner();
+    assert!(listed.groups.is_empty());
+    let (request, _) = request_and_payload(CommandKind::Stop);
+    let response = expect(commands.send_command(request).await).into_inner();
+    assert_eq!(response.result, CommandResult::Failure as i32);
+    assert!(
+        response.reason.contains("unknown group"),
+        "{}",
+        response.reason
+    );
+
+    assert_eq!(upsert().1, 0);
+    let listed = expect(groups.list_groups(ListGroupsRequest { side: None }).await).into_inner();
+    assert_eq!(listed.groups.len(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

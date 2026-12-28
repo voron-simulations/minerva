@@ -94,7 +94,7 @@ mission with an AI group will do).
    `COMMAND_RESULT_FAILURE`, `unknown zone nowhere`, and the group keeps its previous order.
    With neither `zone_id` nor `position` the call itself fails with `invalid_argument`.
 6. **Support.** `send '{"support": {"supporter_group_id": "'$G'", "supported_group_id": "'$H'", "support_type": "medical"}}'`.
-   The journal has `support: <a> follows <b> (type: medical)` and G moves to about 15 m from
+   The journal has `support: <a> follows <b> (type: medical)`, with the ids of G and H, and G moves to about 15 m from
    H's leader. Send H somewhere 300 m away with a Move: G sets off again within about 5 s of H
    having gone 25 m, and arrives after it. Check that G keeps moving in between rather than
    stopping at each new leg, and that a vehicle supporting infantry does not run anyone over.
@@ -104,24 +104,80 @@ mission with an AI group will do).
    naming an unknown group returns `unknown supported group <id>`, and one naming the
    group itself fails with `invalid_argument`.
 8. **Stop.** Send G a Move far away, and while it walks `send '{"stop": {"group_id": "'$G'"}}'`.
-   It halts within seconds instead of finishing the walk, and within a few more seconds
-   `GetGroup` shows no `waypoints` and no `hasTask`. Then send a Move again: the group obeys it,
-   and the Move's waypoint is not deleted. Repeat with the tank, with a helicopter in flight
-   (it hovers), and with a group that is following another (it does not set off again when H
-   moves).
-9. **Looped patrol.** `send '{"patrol": {"group_id": "'$G'", "loop": true, "waypoints": [{"x": 1000, "y": 1000}, {"x": 1100, "y": 1000}]}}'`.
-   `GetGroup` shows exactly two `WAYPOINT_TYPE_MOVE` waypoints, none unspecified, and the group
-   keeps going around.
-10. **Aircraft and targets without an altitude.** For a helicopter in flight, and again for a
+   It halts within seconds instead of finishing the walk, and within about a second
+   `GetGroup` shows no `waypoints` and no `hasTask`, while `waypoints` in the debug console has a
+   `HOLD` at index 1. Then send a Move again: the group obeys it, and the `HOLD` is gone. Repeat
+   with the tank, with a helicopter in flight (it hovers, and stays there for several minutes),
+   and with a group that is following another (it does not set off again when H moves). Send Stop
+   to a landed helicopter (it must not take off) and to infantry riding in another group's vehicle
+   (note whether they get out).
+9. **Stop near an enemy.** Put an attack helicopter on a looped patrol with an enemy group 1 to 2
+   km away that it knows about, and send Stop. Note `combatMode` of its group before and after:
+   it must be the same. Log its distance to where Stop was sent every 5 s for 3 minutes. Before
+   the `HOLD` was added it flew about 1 km straight at the enemy. It may fire and turn; note how
+   far it goes and whether it comes back. Then send a Move away from the enemy: it must obey. If
+   it still leaves for good, the `HOLD` is not enough, and `docs/adapter.md` is to say so. Repeat
+   with an infantry group in contact.
+10. **Looped patrol.** `send '{"patrol": {"group_id": "'$G'", "loop": true, "waypoints": [{"x": 1000, "y": 1000}, {"x": 1100, "y": 1000}]}}'`.
+    `GetGroup` shows exactly two `WAYPOINT_TYPE_MOVE` waypoints, none unspecified, on every
+    leg and not only the first, `hasTask` stays true, and the group keeps going around.
+11. **Aircraft and targets without an altitude.** For a helicopter in flight, and again for a
     plane, send a Move, a DefendZone and a Support without any `z`. `GetGroup` shows the
     waypoint's `position.z` at about the terrain height there plus the aircraft's height above
     ground when the order was sent (at least 100 m), and the aircraft neither descends towards
     the target nor hits the ground, also with a target on a hill higher than the start. Send the
     same Move to a landed helicopter, and to infantry riding in a flying one: the waypoint is on
     the ground.
-11. **Wind.** `setWind [10, 0, true]` in the debug console, wait a few seconds: smoke drifts east,
+12. **Wind.** `setWind [10, 0, true]` in the debug console, wait a few seconds: smoke drifts east,
     and `rpc SimulationService/SubscribeSimulationUpdates '{}'` shows a `windDirection` of about
     0 (left out when exactly 0).
-12. **Groups the server does not run.** Repeat 4, 6 and 8 for a group on a headless client,
+13. **Groups the server does not run.** Repeat 4, 6 and 8 for a group on a headless client,
     if there is one: it behaves the same. For a group you lead, the commands return SUCCESS and
     the waypoints appear on your map, but nothing moves you.
+14. **Completed waypoints.** Send a Move and wait for the group to arrive: `GetGroup` shows no
+    `waypoints` and no `hasTask`. Send a one-way patrol of three points: the list gets one shorter
+    at each point, and is empty after the last.
+15. **Active Support.** With G supporting H and standing next to it, `GetGroup` for G shows
+    `hasTask: true` and no `waypoints`. After a Stop to G, `hasTask` is gone.
+16. **Wiped-out group.** Subscribe with `rpc GroupService/SubscribeGroupUpdates '{}'`, then kill
+    every member of a group (`{_x setDamage 1} forEach units <group>`): a `removedId` arrives
+    at once, `ListGroups` no longer has the group, and a Move to it returns
+    `COMMAND_RESULT_FAILURE`, `unknown group <id>`. Do the same with `deleteVehicle` instead of
+    `setDamage`: it is gone within about a second. Then have a new unit join the empty group
+    (`[<unit>] joinSilent <group>`, if `isNull <group>` is false): it is listed again within about
+    a second under the same id, and takes orders.
+17. **Command log.** Every command above has exactly one
+    `[minerva] command: <kind> for <id>: ok` line in the journal. Kill a group and send
+    it a command in the same instant, if you can: the line says
+    `failed, group has no living member`.
+    Before all this, give two groups a name you can search for
+    (`<group> setGroupIdGlobal ["NameCheck"]`), and use both in a Support that ends because one of
+    them is killed. No `[minerva]` line contains `NameCheck`; all show ids such as `2:5`. For the
+    failed-call line, run `"minerva" callExtension ["stop", []]` in the debug console on the
+    server: the `call 'group:upsert' failed` lines show `<redacted>` as the third argument. Restart
+    the mission afterwards.
+18. **Ships.** Place a crewed boat and, where the map has water, an SDV: `GetGroup` shows
+    `UNIT_CATEGORY_SHIP` for each. A tank and an amphibious APC in the water are still
+    `UNIT_CATEGORY_VEHICLE`.
+
+## Open investigations
+
+Seen in a live test on Stratis, cause unknown. Collect the data below before changing anything.
+
+- **Vehicles left behind.** In a group of four vehicles, three stopped for good during a series of
+  SearchAndDestroy, Support and Move commands, while the leader went on. All were at 100% health.
+  When it happens again, run in the debug console for each vehicle and its driver:
+  `canMove`, `fuel`, `isEngineOn`, `getPosATL`, `alive driver _v`, `currentCommand`, `unitReady`,
+  `expectedDestination`, `stopped`, `behaviour`, `isNull objectParent` of the driver, and
+  `formLeader`; and for the group `waypoints`, `currentWaypoint`, `formation`, `combatMode`,
+  `attackEnabled` and `leader`. Look at whether the vehicles are stuck on terrain or each other,
+  whether crews have got out or changed group (`units _group`, `assignedVehicle`), and which of
+  the commands in the journal they stopped after. Then try, one at a time, another Move and
+  `(units _group) doFollow (leader _group)`, and note which gets them going. Repeat with the same
+  waypoints placed in the editor, without Minerva, to tell an engine problem from ours.
+- **Waypoints off by up to 6.5 m.** A waypoint can land about 6.5 m from the point that was
+  requested. Compare the request with `waypointPosition` right after the command, on both axes and
+  in height, for a target with `z` (radius -1) and without (radius 0), on open ground and next to
+  buildings, rocks and trees, and for infantry, vehicles and aircraft. The wiki describes radius 0
+  with a position as imprecise placement, like that of `setVehiclePosition`, and -1 as exact, so
+  see first whether only targets without `z` are off.

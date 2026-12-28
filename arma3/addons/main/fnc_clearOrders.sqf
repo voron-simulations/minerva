@@ -5,7 +5,8 @@
     one place so no command can replace the waypoints and forget the follow.
 
     The group itself keeps going to where its current waypoint was until it
-    gets a new one, see fnc_executeCommand's "stop".
+    gets a new one, see fnc_executeCommand's "stop". The waypoint that a stop
+    leaves is deleted like any other, which is all it takes to undo a stop.
 */
 params ["_group"];
 
