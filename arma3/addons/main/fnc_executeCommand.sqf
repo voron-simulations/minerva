@@ -42,9 +42,9 @@ if !([_group] call FUNC(hasLivingMember)) exitWith {
 // callback payloads have no null (see sink.rs's command_target_values).
 // Returns [position, placementRadius] for addWaypoint: for an absent z
 // fnc_targetPosition picks the height (the surface, unless the group is
-// flying); a present z is an exact altitude, honored as ASL (matching
-// getPosASL) via placementRadius -1, for a target that isn't ground-level
-// (e.g. an aircraft's CAP station).
+// flying); a present z is an exact altitude, for a target that isn't
+// ground-level (e.g. an aircraft's CAP station). Both are ASL (matching
+// getPosASL) with placementRadius -1, which makes addWaypoint exact.
 private _fnc_target = {
     params ["_x", "_y", "_zArr"];
     if (_zArr isEqualTo []) exitWith {[_group, _x, _y] call FUNC(targetPosition)};
@@ -90,10 +90,9 @@ switch (_type) do {
             // final MOVE just added above, so "nearest" resolves to that
             // same waypoint and the patrol degenerates into looping on just
             // the last point. Placing it at the first point instead (with
-            // the same radius, so a ground-placed first point isn't
-            // reinterpreted as ASL) makes it resolve to waypoint 1, the
-            // first point (index 0 is the implicit start waypoint), so the
-            // whole route repeats.
+            // the same radius, so it lands on exactly the same spot) makes
+            // it resolve to waypoint 1, the first point (index 0 is the
+            // implicit start waypoint), so the whole route repeats.
             (_group addWaypoint [_firstPos, _firstRadius]) setWaypointType "CYCLE";
         };
         [_group] call FUNC(startRoute);
