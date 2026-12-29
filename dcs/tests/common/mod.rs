@@ -9,7 +9,7 @@ use std::fmt::Debug;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use minerva_dcs_adapter::bridge::{self, Adapter};
@@ -74,9 +74,13 @@ pub fn saved_games(config: Option<&str>) -> PathBuf {
     folder
 }
 
-/// An address nothing listens on, for when a test has to know it beforehand.
+/// An address nothing listens on, for when a test has to know it beforehand. Each
+/// has an IP address of its own: on 127.0.0.1, a test that runs at the same time and
+/// asks for any port could be given this one.
 pub fn free_addr() -> SocketAddr {
-    let listener = expect(std::net::TcpListener::bind(ANY_PORT));
+    static NEXT: AtomicU8 = AtomicU8::new(1);
+    let ip = Ipv4Addr::new(127, 0, 1, NEXT.fetch_add(1, Ordering::Relaxed));
+    let listener = expect(std::net::TcpListener::bind((ip, 0)));
     expect(listener.local_addr())
 }
 

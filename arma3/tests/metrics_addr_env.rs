@@ -33,9 +33,10 @@ fn metrics_with_env(env: Option<&OsStr>, default: SocketAddr) -> (String, i32, b
     (metrics, code, is_default_served)
 }
 
-/// Stands in for the real default, which may be in use on this machine.
+/// Stands in for the real default, which may be in use on this machine. Not on
+/// 127.0.0.1, where the servers ask for any port and could be given this one.
 fn free_addr() -> SocketAddr {
-    let listener = TcpListener::bind("127.0.0.1:0").and_then(|listener| listener.local_addr());
+    let listener = TcpListener::bind("127.0.1.1:0").and_then(|listener| listener.local_addr());
     match listener {
         Ok(addr) => addr,
         Err(err) => panic!("no free port: {err}"),
