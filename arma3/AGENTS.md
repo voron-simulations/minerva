@@ -7,9 +7,9 @@ directory; `cargo` commands run from the repo root, `hemtt` from here.
 ## Layout
 
 - `src/lib.rs` — the `#[arma] fn init()` entry point and the command handlers arma-rs
-  routes SQF `callExtension` calls to (`start`, `stop`, `reset`, `sim:info`, `sim:state`, `sim:locations`,
+  routes SQF `callExtension` calls to (`start`, `stop`, `reset`, `metrics`, `sim:info`, `sim:state`, `sim:locations`, `sim:health`,
   `followers:step`, `group:upsert`/`remove`, `unit:remove`, `command:ack`, `diagnostics`). Global state is a
-  `Mutex<Option<ServerHandle>>` — commands other than `start`, `diagnostics` and `followers:step` fail with
+  `Mutex<Option<Running>>` — commands other than `start`, `stop`, `reset`, `diagnostics`, `sim:health` and `followers:step` fail with
   "not started" until it's set. There is no `unit:upsert`: a unit's state only ever arrives embedded in
   its group's `group:upsert` (see below) -- `unit:remove` stays standalone, for the
   immediate removal `XEH_postInit.sqf`'s `EntityKilled`/`EntityDeleted` handlers send.
@@ -19,6 +19,9 @@ directory; `cargo` commands run from the repo root, `hemtt` from here.
 - `src/followers.rs` — decides when a vehicle that stalled behind its leader is kicked and which way, handed back to
   the formation or given up, as a state machine per vehicle. It keeps no state: SQF holds each
   vehicle's between `followers:step` calls, without looking inside.
+- `src/metrics.rs` — the metrics that only this adapter has (`../docs/metrics.md`). Every command is
+  registered through the `observed!` macro in `src/lib.rs`, which counts and times it: a new one needs an
+  entry in `Call`.
 - `src/sink.rs` — `ArmaCommandSink`: turns a dispatched `minerva_server::Command` into an
   `ExtensionCallback` (`context.callback_data("minerva", "command", [id, type, groupId, ...])`),
   picked up by `fnc_onCallback`/`fnc_executeCommand` on the SQF side. Its `SUPPORTED` list
@@ -34,6 +37,7 @@ directory; `cargo` commands run from the repo root, `hemtt` from here.
   each frame, for an event-driven push that can't wait for its regular turn (currently: a
   kill, so readiness and membership reflect it within a frame instead of up to `TICK`
   seconds later); those pushes pass `_force` so the unchanged check can't skip them.
+  `fnc_reportHealth.sqf` sends the game's frame rate and other numbers for the metrics, in one call.
   `fnc_pushLocations.sqf` sends the map's named places once at init.
   `fnc_hasLivingMember.sqf` is the test for a group that can still take orders.
   `fnc_targetPosition.sqf` picks the height for a target that came without one.
@@ -44,7 +48,7 @@ directory; `cargo` commands run from the repo root, `hemtt` from here.
   `fnc_updateRouteWatches.sqf` goes through the watches, `fnc_stepRouteWatch.sqf` collects one
   group's vehicles and carries out what `followers:step` answers, and `fnc_kickFollower.sqf` gives the
   order. All about a watch is in its `GVAR(routeWatches)` entry, so `fnc_clearOrders.sqf` ends it by
-  deleting that. Supports and watches share one CBA handler that runs every `ORDERS_INTERVAL`.
+  deleting that. Supports, watches and the health report share one CBA handler that runs every `ORDERS_INTERVAL`.
   The `fnc_diag*.sqf` files are the opt-in AI diagnostics log. `fnc_diagStart.sqf` registers all
   of it, and only when the mode is on; the one other hook is in `fnc_executeCommand.sqf`.
 
@@ -82,6 +86,7 @@ dedicated server has no mission hook to set the SQF variable, so its systemd uni
 env var instead. `resolve_listen_addr` in `src/lib.rs` holds the rule; see
 `../docs/adapter.md` for the user-facing description. `MINERVA_DIAGNOSTICS` works the same way:
 SQF cannot read the environment, so it asks through the `diagnostics` command.
+`MINERVA_METRICS_ADDR` is read by `start`; the addon asks through `metrics` what came of it, to log it.
 
 ## The `minerva-server` dependency
 
@@ -93,8 +98,8 @@ changes are picked up with no version bump.
 - `cargo test -p minerva-arma3` — unit tests (`src/lib.rs`, `src/convert.rs`, `src/followers.rs`) plus
   `tests/extension.rs`, which drives the extension through `arma_rs`'s `testing::Extension`
   (i.e. exactly the string-marshalled calls SQF would make) and, for the gRPC-facing tests,
-  a real tonic client against the server `start` actually binds. `tests/listen_addr_env.rs`
-  and `tests/diagnostics_env.rs` are separate binaries with a single test each because they set
+  a real tonic client against the server `start` actually binds. `tests/listen_addr_env.rs`,
+  `tests/metrics_addr_env.rs` and `tests/diagnostics_env.rs` are separate binaries with a single test each because they set
   environment variables process-wide.
 - `cargo test -p minerva-arma3 --release` — the same tests against `arma-rs`'s strict string
   parsing, plus one that only exists in release (see Gotchas). CI runs debug only, so run this
@@ -116,8 +121,10 @@ changes are picked up with no version bump.
 
 - `unwrap`/`expect` are denied by clippy lints in `Cargo.toml`: a panic in the extension kills the
   Arma process, so return an `Err` to SQF instead. Tests use small `expect` helper functions.
-- Tests that call `start` read `MINERVA_LISTEN_ADDR` from the environment; unset it in your
-  shell if you export it for a local dedicated server, or those tests will bind it.
+- Tests create the extension with `minerva::extension` and port 0 for metrics, not with `init`, whose
+  default port only one of them could have.
+- Tests that call `start` read `MINERVA_LISTEN_ADDR` and `MINERVA_METRICS_ADDR` from the environment; unset them in your
+  shell if you export them for a local dedicated server, or those tests will bind them.
 - `arma_rs::testing::Extension::call` args are the same strings a real `callExtension`
   call would send: string arguments must be quoted (`"\"g1\""`, not `"g1"`), everything
   else (numbers, arrays, bools) doesn't need to be.

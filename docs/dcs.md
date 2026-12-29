@@ -80,6 +80,10 @@ keeps its address.
 
 The server has no authentication: whoever can reach the address can command units.
 
+[Metrics](metrics.md) are served on `127.0.0.1:9464`. `metrics_address` in the same file, or the
+`MINERVA_METRICS_ADDR` environment variable, changes that. Unlike with `listen_address`, a value that
+is not an address does not keep the server from starting.
+
 Problems are written to `dcs.log`, prefixed with `[minerva]` (`MINERVA` for the hook). Each is
 logged once per mission. If the server cannot start, e.g. because the port is taken, the
 adapter tries again every 10 seconds.

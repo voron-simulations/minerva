@@ -94,8 +94,10 @@ if (GVAR(cycleCursor) < _cycleCount) then {
             // A failed push still made the extension call, so it is traffic.
             if (_skipped) then {
                 GVAR(statsSkipped) = GVAR(statsSkipped) + 1;
+                GVAR(turnsSkipped) = GVAR(turnsSkipped) + 1;
             } else {
                 GVAR(statsPushed) = GVAR(statsPushed) + 1;
+                GVAR(turnsPushed) = GVAR(turnsPushed) + 1;
             };
         };
         GVAR(cycleCursor) = GVAR(cycleCursor) + 1;

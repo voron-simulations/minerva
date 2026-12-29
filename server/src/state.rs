@@ -1,9 +1,10 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use parking_lot::RwLock;
 use tokio::sync::broadcast;
 
 use crate::ids::{GroupId, UnitId};
+use crate::metrics::{EngineUpdate, StateMetrics};
 use crate::proto;
 use crate::world::SimulationInfo;
 
@@ -109,6 +110,7 @@ pub struct StateCache {
     inner: RwLock<Inner>,
     simulation_updates: broadcast::Sender<SimulationEvent>,
     group_updates: broadcast::Sender<GroupEvent>,
+    metrics: StateMetrics,
 }
 
 impl Default for StateCache {
@@ -125,7 +127,12 @@ impl StateCache {
             inner: RwLock::new(Inner::default()),
             simulation_updates,
             group_updates,
+            metrics: StateMetrics::default(),
         }
+    }
+
+    pub(crate) fn metrics(&self) -> &StateMetrics {
+        &self.metrics
     }
 
     // --- writes (engine thread) ---
@@ -134,6 +141,7 @@ impl StateCache {
     /// Re-broadcasts its (new) group, and its previous group if this moved
     /// it away from one, since both groups' joined views just changed.
     pub fn upsert_unit(&self, unit: proto::Unit) {
+        self.metrics.update_received(EngineUpdate::UnitUpsert);
         let mut inner = self.inner.write();
         let id = UnitId::from(unit.id.as_str());
         let new_group = GroupId::from(unit.group_id.as_str());
@@ -167,6 +175,7 @@ impl StateCache {
     /// Removes a unit and re-broadcasts the group it belonged to, since its
     /// joined view just lost a member.
     pub fn remove_unit(&self, id: &UnitId) -> Option<proto::Unit> {
+        self.metrics.update_received(EngineUpdate::UnitRemoval);
         let mut inner = self.inner.write();
         // `before` must be captured while the unit is still in `units`:
         // `joined_group` derives membership from that map, so computing it
@@ -194,6 +203,7 @@ impl StateCache {
     /// a removal for the old id: a subscriber filtered to the old side has
     /// no other way to learn this group no longer matches its filter.
     pub fn upsert_group(&self, mut group: proto::Group) {
+        self.metrics.update_received(EngineUpdate::GroupUpsert);
         group.units = Vec::new();
         let mut inner = self.inner.write();
         let id = GroupId::from(group.id.as_str());
@@ -212,6 +222,7 @@ impl StateCache {
     /// Broadcasts every group whose joined view changed: this group, plus
     /// any other group that lost a member to it.
     pub fn upsert_group_with_units(&self, mut group: proto::Group, mut units: Vec<proto::Unit>) {
+        self.metrics.update_received(EngineUpdate::GroupUpsert);
         group.units = Vec::new();
         let mut inner = self.inner.write();
         let group_id = GroupId::from(group.id.as_str());
@@ -310,6 +321,7 @@ impl StateCache {
     /// single removal. Returns the group as it was just before removal
     /// (including its units), or `None` if it wasn't cached.
     pub fn remove_group(&self, id: &GroupId) -> Option<proto::Group> {
+        self.metrics.update_received(EngineUpdate::GroupRemoval);
         let mut inner = self.inner.write();
         if !inner.groups.contains_key(id) {
             return None;
@@ -330,10 +342,12 @@ impl StateCache {
     }
 
     pub fn set_simulation_info(&self, info: SimulationInfo) {
+        self.metrics.update_received(EngineUpdate::SimulationInfo);
         self.inner.write().simulation_info = Some(info.into());
     }
 
     pub fn set_simulation_state(&self, state: proto::SimulationStateUpdate) {
+        self.metrics.update_received(EngineUpdate::SimulationState);
         let mut inner = self.inner.write();
         inner.simulation_state = Some(state);
         let event = SimulationEvent {
@@ -344,6 +358,7 @@ impl StateCache {
     }
 
     pub fn set_locations(&self, locations: Vec<proto::Location>) {
+        self.metrics.update_received(EngineUpdate::Locations);
         self.inner.write().locations = locations;
     }
 
@@ -353,6 +368,7 @@ impl StateCache {
     /// affect existing subscriptions or in-flight commands — see
     /// [`crate::Dispatcher::cancel_all`] for that.
     pub fn clear(&self) {
+        self.metrics.update_received(EngineUpdate::Reset);
         let mut inner = self.inner.write();
         let ids: Vec<String> = inner.groups.keys().map(GroupId::to_string).collect();
         // Keep the sequence monotonic: subscribers discard events at or below
@@ -457,6 +473,27 @@ impl StateCache {
             .collect()
     }
 
+    /// How many groups and units there are of each sort. Holds the read lock for
+    /// a pass over all units, so the engine thread may have to wait that long:
+    /// `state_cache_census` in `benches/state.rs` measures it. Unlike the other
+    /// reads it copies nothing.
+    pub fn census(&self) -> Census {
+        let inner = self.inner.read();
+        let mut census = Census::default();
+        for group in inner.groups.values() {
+            *census.groups.entry(side_of(Some(group))).or_default() += 1;
+        }
+        // By way of the members, so that each group's side is looked up once.
+        for (group_id, members) in &inner.members {
+            let side = side_of(inner.groups.get(group_id));
+            for unit in members.iter().filter_map(|id| inner.units.get(id)) {
+                let category = proto::UnitCategory::try_from(unit.category).unwrap_or_default();
+                *census.units.entry((side, category)).or_default() += 1;
+            }
+        }
+        census
+    }
+
     // --- subscriptions ---
     //
     // Each of these subscribes *before* reading the snapshot (so an update
@@ -504,6 +541,43 @@ impl StateCache {
             .collect();
         (groups, inner.sequence, receiver)
     }
+}
+
+/// See [`StateCache::census`].
+#[derive(Debug, Default)]
+pub struct Census {
+    groups: BTreeMap<proto::Side, i64>,
+    units: BTreeMap<(proto::Side, proto::UnitCategory), i64>,
+}
+
+impl Census {
+    /// Every side with its number of groups, 0 included.
+    pub fn groups(&self) -> impl Iterator<Item = (proto::Side, i64)> {
+        sides().map(|side| (side, self.groups.get(&side).copied().unwrap_or_default()))
+    }
+
+    /// Every side and category with their number of units, 0 included.
+    pub fn units(&self) -> impl Iterator<Item = ((proto::Side, proto::UnitCategory), i64)> {
+        sides()
+            .flat_map(|side| categories().map(move |category| (side, category)))
+            .map(|key| (key, self.units.get(&key).copied().unwrap_or_default()))
+    }
+}
+
+/// Counted up from 0, so that a value added to the contract is not left out.
+fn sides() -> impl Iterator<Item = proto::Side> {
+    (0..).map_while(|value| proto::Side::try_from(value).ok())
+}
+
+fn categories() -> impl Iterator<Item = proto::UnitCategory> {
+    (0..).map_while(|value| proto::UnitCategory::try_from(value).ok())
+}
+
+/// Unspecified for a unit whose group was never reported.
+fn side_of(group: Option<&proto::Group>) -> proto::Side {
+    group
+        .and_then(|group| proto::Side::try_from(group.side).ok())
+        .unwrap_or_default()
 }
 
 fn group_upserted(group: proto::Group) -> proto::SubscribeGroupUpdatesResponse {

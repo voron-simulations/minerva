@@ -10,7 +10,7 @@ fit and how to add an engine: `docs/architecture.md`.
 - `server/` — Rust crate `minerva-server`, engine-agnostic, with committed generated bindings. See `server/AGENTS.md`.
 - `arma3/` — Rust crate `minerva-arma3` (cdylib `minerva`) plus the HEMTT Arma addon. See `arma3/AGENTS.md`.
 - `dcs/` — Rust crates `minerva-dcs` and `minerva-dcs-module` plus the Lua scripts DCS runs and an installer. Never tried in the game. See `dcs/AGENTS.md`.
-- `docs/` — `contract.md` (protocol), `adapter.md` and `in-game-testing.md` (Arma 3), `dcs.md` (DCS World), `architecture.md`.
+- `docs/` — `contract.md` (protocol), `adapter.md` and `in-game-testing.md` (Arma 3), `dcs.md` (DCS World), `metrics.md`, `architecture.md`.
 - `adr/` — architecture decision records.
 - `.github/workflows/` — `proto.yml` (buf lint/breaking/BSR push), `ci.yml` (Rust, Lua, generated-code and addon checks), `build.yml` (reusable Arma addon build), `build-dcs.yml` (reusable DCS package build, Windows only), `nightly.yml` (releases the Arma addon only). `ci.yml` skips PRs that only touch Markdown or top-level dotfiles; any other PR runs every job.
 

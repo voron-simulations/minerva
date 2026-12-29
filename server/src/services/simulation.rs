@@ -5,6 +5,7 @@ use tokio_stream::wrappers::ReceiverStream;
 use tonic::{Request, Response, Status};
 
 use crate::commands::Dispatcher;
+use crate::metrics::{Disconnect, GrpcMetrics, Stream, StreamMessage, Subscriber};
 use crate::proto;
 use crate::services::ResponseStream;
 use crate::state::{SimulationEvent, StateCache};
@@ -14,11 +15,20 @@ const SUBSCRIBER_CHANNEL_CAPACITY: usize = 16;
 pub struct SimulationServiceImpl {
     state: Arc<StateCache>,
     dispatcher: Arc<Dispatcher>,
+    metrics: GrpcMetrics,
 }
 
 impl SimulationServiceImpl {
-    pub fn new(state: Arc<StateCache>, dispatcher: Arc<Dispatcher>) -> Self {
-        Self { state, dispatcher }
+    pub(crate) fn new(
+        state: Arc<StateCache>,
+        dispatcher: Arc<Dispatcher>,
+        metrics: GrpcMetrics,
+    ) -> Self {
+        Self {
+            state,
+            dispatcher,
+            metrics,
+        }
     }
 }
 
@@ -56,31 +66,30 @@ impl proto::simulation_service_server::SimulationService for SimulationServiceIm
         let (snapshot, snapshot_sequence, updates) = self.state.subscribe_simulation_updates();
 
         let (tx, rx) = mpsc::channel(SUBSCRIBER_CHANNEL_CAPACITY);
-        tokio::spawn(forward_simulation_updates(
-            snapshot,
-            snapshot_sequence,
-            updates,
-            tx,
-        ));
+        let subscriber = self.metrics.subscribed(Stream::Simulation);
+        tokio::spawn(async move {
+            let reason =
+                forward_simulation_updates(&subscriber, snapshot, snapshot_sequence, updates, tx)
+                    .await;
+            subscriber.disconnected(reason);
+        });
         Ok(Response::new(Box::pin(ReceiverStream::new(rx))))
     }
 }
 
 async fn forward_simulation_updates(
+    subscriber: &Subscriber,
     snapshot: Option<proto::SimulationStateUpdate>,
     snapshot_sequence: u64,
     mut updates: broadcast::Receiver<SimulationEvent>,
     tx: mpsc::Sender<Result<proto::SubscribeSimulationUpdatesResponse, Status>>,
-) {
-    if let Some(state) = snapshot
-        && tx
-            .send(Ok(proto::SubscribeSimulationUpdatesResponse {
-                state: Some(state),
-            }))
-            .await
-            .is_err()
-    {
-        return;
+) -> Disconnect {
+    if let Some(state) = snapshot {
+        let response = proto::SubscribeSimulationUpdatesResponse { state: Some(state) };
+        if tx.send(Ok(response)).await.is_err() {
+            return Disconnect::ClientGone;
+        }
+        subscriber.sent(StreamMessage::SimulationSnapshot);
     }
 
     loop {
@@ -88,7 +97,7 @@ async fn forward_simulation_updates(
         // (and its broadcast::Receiver) would linger until the next
         // simulation update happened to occur.
         tokio::select! {
-            () = tx.closed() => return,
+            () = tx.closed() => return Disconnect::ClientGone,
             update = updates.recv() => match update {
                 Ok(event) => {
                     // Already reflected in (or older than) the snapshot
@@ -98,18 +107,20 @@ async fn forward_simulation_updates(
                         continue;
                     }
                     if tx.send(Ok(event.response)).await.is_err() {
-                        return;
+                        return Disconnect::ClientGone;
                     }
+                    subscriber.sent(StreamMessage::SimulationState);
                 }
                 // See services/group.rs's forward_group_updates: a lagged
                 // subscriber is aborted, not silently resynced.
-                Err(broadcast::error::RecvError::Lagged(_)) => {
+                Err(broadcast::error::RecvError::Lagged(missed)) => {
+                    subscriber.dropped(missed);
                     let _ = tx
                         .send(Err(Status::aborted("subscriber lagged; resubscribe")))
                         .await;
-                    return;
+                    return Disconnect::Lagged;
                 }
-                Err(broadcast::error::RecvError::Closed) => return,
+                Err(broadcast::error::RecvError::Closed) => return Disconnect::ServerStopped,
             },
         }
     }
@@ -118,6 +129,7 @@ async fn forward_simulation_updates(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::metrics::value_of;
 
     /// See services/group.rs's matching test: driven directly against an
     /// already-lagged receiver so it doesn't depend on network backpressure.
@@ -133,12 +145,24 @@ mod tests {
         }
 
         let (tx, mut rx) = mpsc::channel(1);
-        forward_simulation_updates(None, 0, updates, tx).await;
+        let metrics = GrpcMetrics::default();
+        let subscriber = metrics.subscribed(Stream::Simulation);
+        let reason = forward_simulation_updates(&subscriber, None, 0, updates, tx).await;
 
         let status = match rx.recv().await {
             Some(Err(status)) => status,
             other => panic!("expected an aborted response, got {other:?}"),
         };
         assert_eq!(status.code(), tonic::Code::Aborted);
+        assert_eq!(reason, Disconnect::Lagged);
+        let dropped = value_of(
+            "minerva_stream_messages_dropped_total{stream=\"simulation\"}",
+            |registry| metrics.register(registry),
+        );
+        // At least what does not fit into the buffer.
+        assert!(
+            dropped.is_some_and(|dropped| dropped >= 44.0),
+            "{dropped:?}"
+        );
     }
 }

@@ -820,7 +820,7 @@ async fn refuses_what_cannot_be_carried_out() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_order_reported_as_timed_out_is_never_carried_out() {
     // Orders are good for half a second, and time out after one and a half.
-    let adapter = Arc::new(Adapter::new(Duration::from_millis(1_500)));
+    let adapter = Arc::new(Adapter::new(Duration::from_millis(1_500), common::ANY_PORT));
     let groups = scenario(&format!(
         r#"mock.add_group{{ name = "Tanks", category = {GROUND} }}"#
     ));
@@ -849,7 +849,7 @@ async fn an_order_reported_as_timed_out_is_never_carried_out() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_order_that_expires_behind_another_is_not_carried_out() {
-    let adapter = Arc::new(Adapter::new(Duration::from_millis(1_500)));
+    let adapter = Arc::new(Adapter::new(Duration::from_millis(1_500), common::ANY_PORT));
     let groups = scenario(&format!(
         r#"mock.add_group{{ name = "Slow", category = {GROUND} }}
         mock.add_group{{ name = "Tanks", category = {GROUND} }}"#

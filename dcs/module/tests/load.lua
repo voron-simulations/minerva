@@ -13,6 +13,7 @@ local started = minerva.mission_start({
     day = 1,
     abs_time = 0,
     listen_address = "127.0.0.1:0",
+    metrics_address = "127.0.0.1:0",
     airbases = { { name = "Batumi", category = 0, coalition = 1, position = origin } },
     units = {},
 })

@@ -5,7 +5,6 @@
 use std::ffi::OsStr;
 
 use arma_rs::testing::Extension;
-use minerva::init;
 
 const ENV: &str = "MINERVA_DIAGNOSTICS";
 
@@ -20,7 +19,7 @@ fn diagnostics_with_env(env: Option<&OsStr>) -> (String, i32) {
             None => std::env::remove_var(ENV),
         }
     }
-    let extension: Extension = init().testing();
+    let extension: Extension = minerva::init().testing();
     extension.call("diagnostics", None)
 }
 

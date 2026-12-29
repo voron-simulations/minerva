@@ -2,7 +2,8 @@ use std::sync::Arc;
 
 use tonic::{Request, Response, Status};
 
-use crate::commands::{CommandOutcome, CommandRequest, Dispatcher, NOT_SUPPORTED};
+use crate::commands::{CommandKind, CommandOutcome, CommandRequest, Dispatcher, NOT_SUPPORTED};
+use crate::metrics::CommandResult;
 use crate::proto;
 use crate::state::StateCache;
 
@@ -30,21 +31,39 @@ impl proto::command_service_server::CommandService for CommandServiceImpl {
         &self,
         request: Request<proto::SendCommandRequest>,
     ) -> Result<Response<proto::SendCommandResponse>, Status> {
-        let request = CommandRequest::from_proto(request.into_inner())?;
+        let command = request
+            .into_inner()
+            .command
+            .ok_or_else(|| Status::invalid_argument("command is required"))?;
+        let received = self
+            .dispatcher
+            .metrics()
+            .received(CommandKind::from(&command));
+        let request = match CommandRequest::from_proto(command) {
+            Ok(request) => request,
+            Err(status) => {
+                received.complete(CommandResult::Invalid);
+                return Err(status);
+            }
+        };
 
         // Ahead of the lookups so a kind outside the advertised set always gets
         // the same answer, whichever group or zone it names. `Dispatcher::send`
         // enforces it again; this copy only fixes the order of the two replies.
         if !self.dispatcher.supports(request.kind()) {
+            received.complete(CommandResult::Unsupported);
             return Ok(failure(NOT_SUPPORTED.to_string()));
         }
 
         let command = match request.resolve(&self.state) {
             Ok(command) => command,
-            Err(reason) => return Ok(failure(reason)),
+            Err(reason) => {
+                received.complete(CommandResult::UnknownTarget);
+                return Ok(failure(reason));
+            }
         };
 
-        let (result, reason) = match self.dispatcher.send(command).await {
+        let (result, reason) = match self.dispatcher.send_received(command, received).await {
             CommandOutcome::Success => (proto::CommandResult::Success, String::new()),
             CommandOutcome::Failure(reason) => (proto::CommandResult::Failure, reason),
         };

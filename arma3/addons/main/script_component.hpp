@@ -18,7 +18,8 @@
 #define STATS_INTERVAL 60
 
 // Seconds between checks on orders that need looking after: running supports
-// (fnc_updateSupports) and followers on a route (fnc_updateRouteWatches).
+// (fnc_updateSupports) and followers on a route (fnc_updateRouteWatches). Also
+// between reports of the game's health for the metrics (fnc_reportHealth).
 #define ORDERS_INTERVAL 5
 
 // Support (fnc_followGroup). How far in meters the supported group must have

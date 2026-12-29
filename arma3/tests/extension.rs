@@ -6,7 +6,6 @@ use std::fmt::Debug;
 use std::time::Duration;
 
 use arma_rs::Value;
-use minerva::init;
 use minerva_server::proto::command_service_client::CommandServiceClient;
 use minerva_server::proto::group_service_client::GroupServiceClient;
 use minerva_server::proto::location_service_client::LocationServiceClient;
@@ -21,6 +20,12 @@ use minerva_server::proto::{
     SubscribeSimulationUpdatesRequest, SupportCommand, WaypointType,
 };
 use tokio_stream::StreamExt;
+
+/// The extension with metrics on any free port: tests run side by side, and the
+/// default one may be in use.
+fn extension() -> arma_rs::Extension {
+    minerva::extension(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+}
 
 fn expect<T, E: Debug>(result: Result<T, E>) -> T {
     match result {
@@ -93,7 +98,7 @@ fn group_upsert_args(id: &str, side: &str, units: &str) -> Vec<String> {
 
 #[test]
 fn start_is_idempotent() {
-    let extension = init().testing();
+    let extension = extension().testing();
     let (addr1, code1) = extension.call("start", Some(vec![quoted("127.0.0.1:0")]));
     assert_eq!(code1, 0);
     let (addr2, code2) = extension.call("start", Some(vec![quoted("127.0.0.1:0")]));
@@ -106,7 +111,7 @@ fn start_is_idempotent() {
 
 #[test]
 fn start_rejects_invalid_address() {
-    let extension = init().testing();
+    let extension = extension().testing();
     let (result, code) = extension.call("start", Some(vec![quoted("not-an-address")]));
     assert_ne!(code, 0);
     assert!(result.contains("invalid address"), "{result}");
@@ -114,7 +119,7 @@ fn start_rejects_invalid_address() {
 
 #[test]
 fn stop_reports_whether_running() {
-    let extension = init().testing();
+    let extension = extension().testing();
     let (result, code) = extension.call("stop", None);
     assert_eq!(code, 0);
     assert_eq!(result, "false");
@@ -129,7 +134,7 @@ fn stop_reports_whether_running() {
 
 #[test]
 fn reset_reports_whether_running() {
-    let extension = init().testing();
+    let extension = extension().testing();
     let (result, code) = extension.call("reset", None);
     assert_eq!(code, 0);
     assert_eq!(result, "false");
@@ -144,7 +149,7 @@ fn reset_reports_whether_running() {
 
 #[test]
 fn commands_fail_before_start() {
-    let extension = init().testing();
+    let extension = extension().testing();
     let (result, code) =
         extension.call("group:upsert", Some(group_upsert_args("g1", "WEST", "[]")));
     assert_ne!(code, 0);
@@ -153,7 +158,7 @@ fn commands_fail_before_start() {
 
 #[test]
 fn group_upsert_rejects_wrong_arg_count() {
-    let extension = init().testing();
+    let extension = extension().testing();
     let (_, start_code) = extension.call("start", Some(vec![quoted("127.0.0.1:0")]));
     assert_eq!(start_code, 0);
     let (_, code) = extension.call("group:upsert", Some(vec![quoted("g1")]));
@@ -162,7 +167,7 @@ fn group_upsert_rejects_wrong_arg_count() {
 
 #[test]
 fn group_upsert_rejects_unknown_side() {
-    let extension = init().testing();
+    let extension = extension().testing();
     let (_, start_code) = extension.call("start", Some(vec![quoted("127.0.0.1:0")]));
     assert_eq!(start_code, 0);
     let (result, code) =
@@ -179,7 +184,7 @@ const NIL_ID: &str = "any";
 
 #[test]
 fn group_upsert_rejects_nil_and_empty_group_id() {
-    let extension = init().testing();
+    let extension = extension().testing();
     let (_, start_code) = extension.call("start", Some(vec![quoted("127.0.0.1:0")]));
     assert_eq!(start_code, 0);
     for bad in [NIL_ID, ""] {
@@ -194,7 +199,7 @@ fn group_upsert_rejects_nil_and_empty_group_id() {
 fn group_upsert_rejects_unquoted_nil_group_id() {
     // The exact bytes SQF sent. Rejected by the id check in a debug build and
     // by arma-rs's own parsing in a release one, so only the code is asserted.
-    let extension = init().testing();
+    let extension = extension().testing();
     let (_, start_code) = extension.call("start", Some(vec![quoted("127.0.0.1:0")]));
     assert_eq!(start_code, 0);
     let mut args = group_upsert_args("g1", "WEST", "[]");
@@ -205,7 +210,7 @@ fn group_upsert_rejects_unquoted_nil_group_id() {
 
 #[test]
 fn group_upsert_rejects_nil_unit_id_without_adding_the_group() {
-    let extension = init().testing();
+    let extension = extension().testing();
     let (_, start_code) = extension.call("start", Some(vec![quoted("127.0.0.1:0")]));
     assert_eq!(start_code, 0);
     let units = units_literal(&[
@@ -243,7 +248,7 @@ fn group_upsert_rejects_nil_unit_id_without_adding_the_group() {
 
 #[test]
 fn removes_reject_nil_and_empty_ids() {
-    let extension = init().testing();
+    let extension = extension().testing();
     let (_, start_code) = extension.call("start", Some(vec![quoted("127.0.0.1:0")]));
     assert_eq!(start_code, 0);
     for (command, kind) in [("group:remove", "group"), ("unit:remove", "unit")] {
@@ -257,7 +262,7 @@ fn removes_reject_nil_and_empty_ids() {
 
 #[test]
 fn group_upsert_then_remove_happy_path() {
-    let extension = init().testing();
+    let extension = extension().testing();
     let (_, start_code) = extension.call("start", Some(vec![quoted("127.0.0.1:0")]));
     assert_eq!(start_code, 0);
     let (_, upsert_code) =
@@ -275,7 +280,7 @@ fn group_upsert_then_remove_happy_path() {
 
 #[test]
 fn command_ack_unknown_id_returns_false() {
-    let extension = init().testing();
+    let extension = extension().testing();
     let (_, start_code) = extension.call("start", Some(vec![quoted("127.0.0.1:0")]));
     assert_eq!(start_code, 0);
     let (result, code) = extension.call(
@@ -288,7 +293,7 @@ fn command_ack_unknown_id_returns_false() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn group_upsert_with_units_is_visible_via_grpc() {
-    let extension = init().testing();
+    let extension = extension().testing();
     let (bound, code) = extension.call("start", Some(vec![quoted("127.0.0.1:0")]));
     assert_eq!(code, 0);
 
@@ -350,7 +355,7 @@ async fn group_upsert_with_units_is_visible_via_grpc() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn group_upsert_reports_name_player_control_and_waypoints() {
-    let extension = init().testing();
+    let extension = extension().testing();
     let (bound, code) = extension.call("start", Some(vec![quoted("127.0.0.1:0")]));
     assert_eq!(code, 0);
 
@@ -388,7 +393,7 @@ async fn group_upsert_reports_name_player_control_and_waypoints() {
 /// The route fields as SQF sends them, and what a client then sees.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn group_upsert_reports_only_orders_still_to_carry_out() {
-    let extension = init().testing();
+    let extension = extension().testing();
     let (bound, code) = extension.call("start", Some(vec![quoted("127.0.0.1:0")]));
     assert_eq!(code, 0);
     let mut groups = expect(GroupServiceClient::connect(format!("http://{bound}")).await);
@@ -442,7 +447,7 @@ type Answer = (String, u32, f64, Value, Value);
 /// The server is not started: this needs none.
 #[test]
 fn followers_step_kicks_a_stalled_vehicle_and_hands_it_back() {
-    let extension = init().testing();
+    let extension = extension().testing();
     let mut memory = "[]".to_string();
     let mut actions = Vec::new();
     for step in 1..=13 {
@@ -468,7 +473,7 @@ fn followers_step_kicks_a_stalled_vehicle_and_hands_it_back() {
 /// The text the addon feeds to `parseSimpleArray`.
 #[test]
 fn followers_step_answers_with_an_sqf_array() {
-    let extension = init().testing();
+    let extension = extension().testing();
     for (is_route_done, followers, expected) in [
         ("true", "[]", "[true,[]]"),
         ("false", "[]", "[false,[]]"),
@@ -496,7 +501,7 @@ fn followers_step_answers_with_an_sqf_array() {
 /// answer that does not fit is an error.
 #[test]
 fn followers_step_answer_fits_the_buffer_for_a_very_large_group() {
-    let extension = init().testing();
+    let extension = extension().testing();
     for (action, follower) in [
         // The kick with the most points to choose from.
         (
@@ -519,7 +524,7 @@ fn followers_step_answer_fits_the_buffer_for_a_very_large_group() {
 
 #[test]
 fn followers_step_rejects_a_malformed_memory() {
-    let extension = init().testing();
+    let extension = extension().testing();
     let (answer, code) = followers_step(&extension, "false", r#"[[[1,2],["asleep"]]]"#);
     assert_eq!(code, 9);
     assert!(answer.contains("malformed follower memory"), "{answer}");
@@ -529,7 +534,7 @@ fn followers_step_rejects_a_malformed_memory() {
 /// regains one: a client must see it go, get a clear refusal, and see it return.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_removed_group_refuses_commands_and_can_reappear() {
-    let extension = init().testing();
+    let extension = extension().testing();
     let (bound, code) = extension.call("start", Some(vec![quoted("127.0.0.1:0")]));
     assert_eq!(code, 0);
     let mut groups = expect(GroupServiceClient::connect(format!("http://{bound}")).await);
@@ -557,7 +562,7 @@ async fn a_removed_group_refuses_commands_and_can_reappear() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sim_locations_replaces_the_list_visible_via_grpc() {
-    let extension = init().testing();
+    let extension = extension().testing();
     let (bound, code) = extension.call("start", Some(vec![quoted("127.0.0.1:0")]));
     assert_eq!(code, 0);
 
@@ -607,7 +612,7 @@ async fn sim_locations_replaces_the_list_visible_via_grpc() {
 
 #[test]
 fn sim_locations_rejects_bad_input() {
-    let extension = init().testing();
+    let extension = extension().testing();
     let (result, code) = extension.call("sim:locations", Some(vec!["[]".to_string()]));
     assert_ne!(code, 0);
     assert!(result.contains("not started"), "{result}");
@@ -632,7 +637,7 @@ fn sim_locations_rejects_bad_input() {
 #[cfg(not(debug_assertions))]
 #[test]
 fn unquoted_strings_are_refused_in_release() {
-    let extension = init().testing();
+    let extension = extension().testing();
     let (_, code) = extension.call("start", Some(vec![quoted("127.0.0.1:0")]));
     assert_eq!(code, 0);
 
@@ -645,7 +650,7 @@ fn unquoted_strings_are_refused_in_release() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn group_upsert_repeated_unchanged_call_emits_nothing() {
-    let extension = init().testing();
+    let extension = extension().testing();
     let (bound, code) = extension.call("start", Some(vec![quoted("127.0.0.1:0")]));
     assert_eq!(code, 0);
 
@@ -696,7 +701,7 @@ async fn group_upsert_repeated_unchanged_call_emits_nothing() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn group_upsert_moves_a_unit_between_groups() {
-    let extension = init().testing();
+    let extension = extension().testing();
     let (bound, code) = extension.call("start", Some(vec![quoted("127.0.0.1:0")]));
     assert_eq!(code, 0);
 
@@ -765,7 +770,7 @@ async fn group_upsert_moves_a_unit_between_groups() {
 /// and simulation state was never updated.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sim_info_and_state_are_visible_via_grpc() {
-    let extension = init().testing();
+    let extension = extension().testing();
     let (bound, code) = extension.call("start", Some(vec![quoted("127.0.0.1:0")]));
     assert_eq!(code, 0);
 
@@ -848,7 +853,7 @@ async fn sim_info_and_state_are_visible_via_grpc() {
 /// a world without an extent.
 #[test]
 fn sim_info_rejects_an_empty_world() {
-    let extension = init().testing();
+    let extension = extension().testing();
     let (_, code) = extension.call("start", Some(vec![quoted("127.0.0.1:0")]));
     assert_eq!(code, 0);
 
@@ -888,7 +893,7 @@ fn next_command_callback(extension: &arma_rs::testing::Extension) -> Vec<Value> 
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn send_command_acked_via_callback_and_ack() {
-    let extension = init().testing();
+    let extension = extension().testing();
     let (bound, code) = extension.call("start", Some(vec![quoted("127.0.0.1:0")]));
     assert_eq!(code, 0);
     let (_, code) = extension.call("group:upsert", Some(group_upsert_args("g1", "WEST", "[]")));
@@ -1050,7 +1055,7 @@ fn request_and_payload(kind: CommandKind) -> (SendCommandRequest, Vec<Value>) {
 /// `fnc_executeCommand.sqf` decodes, and succeed once SQF acks it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn every_supported_kind_is_dispatched_to_sqf() {
-    let extension = init().testing();
+    let extension = extension().testing();
     let (bound, code) = extension.call("start", Some(vec![quoted("127.0.0.1:0")]));
     assert_eq!(code, 0);
     let (_, code) = extension.call(
@@ -1112,7 +1117,7 @@ async fn every_supported_kind_is_dispatched_to_sqf() {
 /// What a command that the server or SQF turns down looks like to a client.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn refused_commands_fail_with_the_reason() {
-    let extension = init().testing();
+    let extension = extension().testing();
     let (bound, code) = extension.call("start", Some(vec![quoted("127.0.0.1:0")]));
     assert_eq!(code, 0);
     for id in ["g1", "g2"] {
@@ -1153,4 +1158,170 @@ async fn refused_commands_fail_with_the_reason() {
     let response = expect(expect(call.await)).into_inner();
     assert_eq!(response.result, CommandResult::Failure as i32);
     assert_eq!(response.reason, "supported group is gone");
+}
+
+/// Scrapes the address `metrics` returns.
+fn scrape(extension: &arma_rs::testing::Extension) -> String {
+    use std::io::{Read, Write};
+
+    let (addr, code) = extension.call("metrics", None);
+    assert_eq!(code, 0, "{addr}");
+    let mut connection = expect(std::net::TcpStream::connect(&addr));
+    let request = format!("GET /metrics HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n");
+    expect(connection.write_all(request.as_bytes()));
+    let mut response = String::new();
+    expect(connection.read_to_string(&mut response));
+    assert!(response.starts_with("HTTP/1.1 200 "), "{response}");
+    response
+}
+
+fn series_value(text: &str, series: &str) -> Option<f64> {
+    text.lines()
+        .find_map(|line| line.strip_prefix(series)?.strip_prefix(' '))
+        .map(|value| expect(value.parse()))
+}
+
+#[test]
+fn metrics_need_a_server() {
+    let (result, code) = extension().testing().call("metrics", None);
+    assert_ne!(code, 0);
+    assert!(result.contains("not started"), "{result}");
+}
+
+#[test]
+fn metrics_name_the_adapter_and_count_calls() {
+    let extension = extension().testing();
+    // Before there is a server, and counted all the same.
+    let (_, code) = extension.call("group:remove", Some(vec![quoted("g1")]));
+    assert_ne!(code, 0);
+    let (_, code) = extension.call("start", Some(vec![quoted("127.0.0.1:0")]));
+    assert_eq!(code, 0);
+    let args = group_upsert_args("g1", "WEST", "[]");
+    let (_, code) = extension.call("group:upsert", Some(args));
+    assert_eq!(code, 0);
+
+    let text = scrape(&extension);
+    assert!(
+        text.contains(r#"minerva_build_info{adapter="arma3","#),
+        "{text}"
+    );
+    let calls = |command: &str, result: &str| {
+        let labels = format!(r#"{{command="{command}",result="{result}"}}"#);
+        series_value(
+            &text,
+            &format!("minerva_arma_extension_calls_total{labels}"),
+        )
+    };
+    assert_eq!(calls("group:remove", "error"), Some(1.0));
+    assert_eq!(calls("start", "ok"), Some(1.0));
+    assert_eq!(calls("group:upsert", "ok"), Some(1.0));
+    assert_eq!(calls("group:upsert", "error"), Some(0.0));
+    let timed = r#"minerva_arma_extension_call_duration_seconds_count{command="group:upsert"}"#;
+    assert_eq!(series_value(&text, timed), Some(1.0));
+    // What the shared server counts is there as well.
+    let updates = r#"minerva_engine_updates_received_total{kind="group_upsert"}"#;
+    assert_eq!(series_value(&text, updates), Some(1.0));
+
+    // Counters go on after the server was restarted.
+    assert_eq!(extension.call("stop", None).1, 0);
+    let (_, code) = extension.call("start", Some(vec![quoted("127.0.0.1:0")]));
+    assert_eq!(code, 0);
+    let starts = r#"minerva_arma_extension_calls_total{command="start",result="ok"}"#;
+    assert_eq!(series_value(&scrape(&extension), starts), Some(2.0));
+}
+
+#[test]
+fn metrics_report_the_health_of_the_game_while_there_is_a_mission() {
+    let extension = extension().testing();
+    let (_, code) = extension.call("start", Some(vec![quoted("127.0.0.1:0")]));
+    assert_eq!(code, 0);
+    assert_eq!(series_value(&scrape(&extension), "minerva_arma_fps"), None);
+
+    // As `fnc_reportHealth.sqf` sends it.
+    for _ in 0..2 {
+        let args = ["[47.5,31.25]", "1234.5", "[2,150,3]", "[40,60]"];
+        let args = args.map(str::to_string).to_vec();
+        let (result, code) = extension.call("sim:health", Some(args));
+        assert_eq!(code, 0, "{result}");
+    }
+    let text = scrape(&extension);
+    for (series, expected) in [
+        ("minerva_arma_fps", 47.5),
+        ("minerva_arma_fps_min", 31.25),
+        ("minerva_arma_mission_time_seconds", 1234.5),
+        ("minerva_arma_players", 2.0),
+        ("minerva_arma_ai_units", 150.0),
+        ("minerva_arma_watched_groups", 3.0),
+        (r#"minerva_arma_push_turns_total{result="pushed"}"#, 80.0),
+        (r#"minerva_arma_push_turns_total{result="skipped"}"#, 120.0),
+    ] {
+        assert_eq!(series_value(&text, series), Some(expected), "{series}");
+    }
+
+    assert_eq!(extension.call("reset", None).1, 0);
+    let text = scrape(&extension);
+    assert_eq!(series_value(&text, "minerva_arma_fps"), None);
+    let pushed = r#"minerva_arma_push_turns_total{result="pushed"}"#;
+    assert_eq!(series_value(&text, pushed), Some(80.0));
+}
+
+#[test]
+fn metrics_count_what_was_decided_about_followers() {
+    let extension = extension().testing();
+    let (_, code) = extension.call("start", Some(vec![quoted("127.0.0.1:0")]));
+    assert_eq!(code, 0);
+    // All stand still far behind: one to be kicked for the first time, one to be
+    // kicked again where the first kick was in vain, one to be handed back, one
+    // to be given up, and one that is new.
+    let followers = [
+        r#"["watching",[0,0],44,[]]"#,
+        r#"["watching",[0,0],44,[[0,0],90,1]]"#,
+        r#"["kicked",[[0,0],19,1]]"#,
+        r#"["watching",[0,0],44,[[0,0],90,5]]"#,
+        "[]",
+    ]
+    .map(|memory| format!("[[0,0],{memory}]"));
+    let args = [
+        "5",
+        "false",
+        "[500,0]",
+        &format!("[{}]", followers.join(",")),
+    ];
+    let args = args.map(str::to_string).to_vec();
+    let (result, code) = extension.call("followers:step", Some(args));
+    assert_eq!(code, 0, "{result}");
+
+    let text = scrape(&extension);
+    for (series, expected) in [
+        (
+            r#"minerva_arma_follower_kicks_total{direction="toward"}"#,
+            1.0,
+        ),
+        (
+            r#"minerva_arma_follower_kicks_total{direction="back"}"#,
+            1.0,
+        ),
+        (
+            r#"minerva_arma_follower_kicks_total{direction="left"}"#,
+            0.0,
+        ),
+        ("minerva_arma_follower_hand_backs_total", 1.0),
+        ("minerva_arma_follower_give_ups_total", 1.0),
+    ] {
+        assert_eq!(series_value(&text, series), Some(expected), "{series}");
+    }
+}
+
+#[test]
+fn a_taken_metrics_port_is_reported_and_costs_nothing_else() {
+    let taken = expect(std::net::TcpListener::bind("127.0.0.1:0"));
+    let addr = expect(taken.local_addr());
+    let extension = minerva::extension(addr).testing();
+    let (_, code) = extension.call("start", Some(vec![quoted("127.0.0.1:0")]));
+    assert_eq!(code, 0);
+    let (reason, code) = extension.call("metrics", None);
+    assert_ne!(code, 0);
+    assert!(reason.contains(&addr.to_string()), "{reason}");
+    let (_, code) = extension.call("group:upsert", Some(group_upsert_args("g1", "WEST", "[]")));
+    assert_eq!(code, 0);
 }

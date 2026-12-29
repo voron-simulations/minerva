@@ -145,6 +145,7 @@ jobs:
         env:
           RUSTC_WRAPPER: sccache
           SCCACHE_GHA_ENABLED: "true"
+          MINERVA_METRICS_ADDR: 127.0.0.1:0
           MINERVA_TEST_LUA: ${{ runner.temp }}\lua-${{ env.LUA_VERSION }}\src\lua.dll
           MINERVA_TEST_DCS: ${{ runner.temp }}\DCS World
           MINERVA_TEST_SAVED_GAMES: ${{ runner.temp }}\Saved Games\DCS

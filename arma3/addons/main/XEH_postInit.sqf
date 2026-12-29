@@ -41,6 +41,9 @@ GVAR(statsPushed) = 0;
 GVAR(statsSkipped) = 0;
 GVAR(statsCycles) = 0;
 GVAR(statsWindowStart) = diag_tickTime;
+// The same two counts for the metrics, since fnc_reportHealth last sent them.
+GVAR(turnsPushed) = 0;
+GVAR(turnsSkipped) = 0;
 
 // The extension reports the address it actually bound, which
 // MINERVA_LISTEN_ADDR can make differ from GVAR(listenAddress). Log it so an
@@ -49,6 +52,12 @@ GVAR(statsWindowStart) = diag_tickTime;
 private _listening = ["start", [GVAR(listenAddress)]] call FUNC(call);
 if (!isNil "_listening") then {
     diag_log format ["[minerva] gRPC listening on %1", _listening];
+    // nil means they are not served, or not where MINERVA_METRICS_ADDR says.
+    // fnc_call logged which; nothing else depends on it.
+    private _metrics = ["metrics"] call FUNC(call);
+    if (!isNil "_metrics") then {
+        diag_log format ["[minerva] metrics on http://%1/metrics", _metrics];
+    };
 };
 ["reset"] call FUNC(call);
 // Before sim:info, whose arrival is what tells clients the simulation is up:
@@ -116,4 +125,5 @@ addMissionEventHandler ["MPEnded", {["reset"] call FUNC(call);}];
 [{
     call FUNC(updateSupports);
     call FUNC(updateRouteWatches);
+    call FUNC(reportHealth);
 }, ORDERS_INTERVAL, []] call CBA_fnc_addPerFrameHandler;

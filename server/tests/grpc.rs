@@ -23,8 +23,8 @@ use minerva_server::proto::{
     SupportCommand, Unit, UnitState,
 };
 use minerva_server::{
-    Command, CommandId, CommandKind, CommandSink, GroupId, ServerConfig, ServerHandle,
-    SimulationInfo, Target, WorldBounds, proto,
+    AdapterMetrics, Command, CommandId, CommandKind, CommandSink, GroupId, ServerConfig,
+    ServerHandle, SimulationInfo, Target, WorldBounds, proto,
 };
 use tokio::sync::mpsc;
 use tokio_stream::StreamExt;
@@ -97,8 +97,10 @@ fn spawn_server_supporting(
     let config = ServerConfig {
         addr,
         command_timeout,
+        metrics_addr: addr,
     };
-    (expect(ServerHandle::spawn(config, sink)), rx)
+    let adapter = AdapterMetrics::new("test", "0.0.0");
+    (expect(ServerHandle::spawn(config, sink, adapter)), rx)
 }
 
 fn a_unit(id: &str, group_id: &str, position: Position) -> Unit {

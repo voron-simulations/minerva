@@ -13,17 +13,23 @@ bench = false
 [dependencies]
 anyhow = { workspace = true }
 async-trait = { workspace = true }
+# The HTTP stack tonic is built on, for the metrics endpoint.
+http-body-util = { workspace = true }
+hyper = { workspace = true, features = ["http1", "server"] }
+hyper-util = { workspace = true, features = ["tokio"] }
 parking_lot = { workspace = true }
+prometheus-client = { workspace = true }
 prost = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync", "time", "net"] }
 tokio-stream = { workspace = true, features = ["sync", "net"] }
 tonic = { workspace = true, features = ["transport", "codegen"] }
 tonic-prost = { workspace = true }
+tower-layer = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
 criterion = { workspace = true }
-tokio = { workspace = true, features = ["test-util"] }
+tokio = { workspace = true, features = ["io-util", "test-util"] }
 tonic = { workspace = true, features = ["router"] }
 tracing-subscriber = { workspace = true, features = ["env-filter"] }
 

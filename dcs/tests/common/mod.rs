@@ -6,6 +6,7 @@
 pub mod coverage;
 
 use std::fmt::Debug;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -48,9 +49,12 @@ pub fn expect_some<T>(value: Option<T>) -> T {
     }
 }
 
+/// Instead of the default address for metrics, which only one test could have.
+pub const ANY_PORT: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
+
 /// An adapter with the timeout the server uses by default.
 pub fn adapter() -> Arc<Adapter> {
-    Arc::new(Adapter::new(Duration::from_secs(5)))
+    Arc::new(Adapter::new(Duration::from_secs(5), ANY_PORT))
 }
 
 /// A "Saved Games\DCS" of our own, with `config` as the adapter's configuration.
@@ -68,6 +72,24 @@ pub fn saved_games(config: Option<&str>) -> PathBuf {
         expect(std::fs::write(scripts.join("minerva-config.lua"), config));
     }
     folder
+}
+
+/// An address nothing listens on, for when a test has to know it beforehand.
+pub fn free_addr() -> SocketAddr {
+    let listener = expect(std::net::TcpListener::bind(ANY_PORT));
+    expect(listener.local_addr())
+}
+
+/// The metrics served at `addr`.
+pub fn scrape(addr: SocketAddr) -> String {
+    use std::io::{Read, Write};
+
+    let mut connection = expect(std::net::TcpStream::connect(addr));
+    let request = format!("GET /metrics HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n");
+    expect(connection.write_all(request.as_bytes()));
+    let mut response = String::new();
+    expect(connection.read_to_string(&mut response));
+    response
 }
 
 pub fn any_port() -> PathBuf {

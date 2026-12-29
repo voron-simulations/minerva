@@ -13,13 +13,18 @@ use std::thread;
 use std::time::Duration;
 
 use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
+use minerva_server::metrics::with_series;
 use minerva_server::proto::group_service_client::GroupServiceClient;
 use minerva_server::proto::{
     Group, Position, SubscribeGroupUpdatesRequest, Unit, UnitCategory, UnitState,
 };
 use minerva_server::{
-    Command, CommandId, CommandKind, CommandSink, ServerConfig, ServerHandle, StateCache,
+    AdapterMetrics, Command, CommandId, CommandKind, CommandSink, ServerConfig, ServerHandle,
+    StateCache, UnitId, label_enum,
 };
+use prometheus_client::encoding::EncodeLabelSet;
+use prometheus_client::metrics::counter::Counter;
+use prometheus_client::metrics::family::Family;
 use tokio_stream::StreamExt;
 
 const UNIT_COUNT: usize = 1_000;
@@ -181,12 +186,15 @@ fn bench_fanout(c: &mut Criterion) {
             b.iter_batched(
                 || {
                     rt.block_on(async {
+                        let any_port = "127.0.0.1:0".parse().expect("addr");
                         let config = ServerConfig {
-                            addr: "127.0.0.1:0".parse().expect("addr"),
+                            addr: any_port,
+                            metrics_addr: any_port,
                             ..ServerConfig::default()
                         };
-                        let handle =
-                            ServerHandle::spawn(config, Arc::new(NoopSink)).expect("spawn");
+                        let adapter = AdapterMetrics::new("bench", "0.0.0");
+                        let handle = ServerHandle::spawn(config, Arc::new(NoopSink), adapter)
+                            .expect("spawn");
                         let endpoint = format!("http://{}", handle.local_addr());
                         let stop = Arc::new(AtomicBool::new(false));
                         let mut drainers = Vec::new();
@@ -241,10 +249,64 @@ fn bench_fanout(c: &mut Criterion) {
     group.finish();
 }
 
+/// What a scrape keeps the engine thread waiting for at most: a count of all units
+/// under the cache's read lock.
+fn bench_census(c: &mut Criterion) {
+    let cache = StateCache::new();
+    for g in 0..UNIT_COUNT / UNITS_PER_GROUP {
+        let id = format!("group-{g}");
+        cache.upsert_group_with_units(make_group(&id), make_group_units(&id, false));
+    }
+    c.bench_function("state_cache_census/1000_units", |b| {
+        b.iter(|| black_box(cache.census()));
+    });
+}
+
+label_enum! {
+    enum Message {
+        Upserted => "upserted",
+        Removed => "removed",
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, EncodeLabelSet)]
+struct MessageLabels {
+    kind: Message,
+}
+
+/// The cost of recording, by itself. The two paths it is on are those of
+/// `state_cache_upsert_group_with_units` and `state_cache_group_updates_fanout`.
+fn bench_recording(c: &mut Criterion) {
+    let mut group = c.benchmark_group("metrics_recording");
+
+    // Removing what is not there is all recording but for the lock and a lookup.
+    let cache = StateCache::new();
+    let nobody = UnitId::from("nobody");
+    group.bench_function("engine_update", |b| {
+        b.iter(|| black_box(cache.remove_unit(black_box(&nobody))));
+    });
+
+    // What is done per message and subscriber: count it by kind, and its bytes.
+    let labels = Message::ALL.iter().map(|&kind| MessageLabels { kind });
+    let messages = with_series(Family::<MessageLabels, Counter>::default(), labels);
+    let bytes = Counter::<u64>::default();
+    group.bench_function("stream_message", |b| {
+        b.iter(|| {
+            let kind = black_box(Message::Upserted);
+            messages.get_or_create(&MessageLabels { kind }).inc();
+            bytes.inc_by(black_box(1_000));
+        });
+    });
+
+    group.finish();
+}
+
 criterion_group!(
     benches,
     bench_upsert_unit,
     bench_upsert_group_with_units,
-    bench_fanout
+    bench_fanout,
+    bench_census,
+    bench_recording
 );
 criterion_main!(benches);
