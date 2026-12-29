@@ -29,7 +29,7 @@ use crate::commands::{CommandKind, Dispatcher};
 use crate::state::StateCache;
 
 pub use endpoint::{DEFAULT_METRICS_ADDR, MetricsEndpoint, resolve_metrics_addr};
-pub(crate) use endpoint::{bind, serve};
+pub(crate) use endpoint::{Limits, bind, serve};
 pub(crate) use grpc::{
     Disconnect, GrpcMetrics, GrpcMetricsLayer, Stream, StreamMessage, Subscriber,
 };

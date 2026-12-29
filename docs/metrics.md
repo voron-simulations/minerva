@@ -42,7 +42,10 @@ in `dcs.log`.
 
 ## Scraping
 
-Anything but `GET /metrics` is a 404. For Prometheus on the game host:
+Anything but `GET /metrics` is a 404. Every connection is closed after one answer, or after 10 s, and
+only 16 are served at a time. More are closed at once.
+
+For Prometheus on the game host:
 
 ```yaml
 scrape_configs:
@@ -75,7 +78,9 @@ Prometheus keeps a series for every value it has ever seen.
 Series are there with the value 0 before anything was counted. The exception is
 `minerva_grpc_requests_total`, where a code other than `Ok` shows up with the first such response.
 
-Counters start at 0 when the server starts.
+Counters start at 0 when the Minerva server starts. Those of the Arma 3 adapter, `minerva_arma_*`,
+belong to the extension instead: they start at 0 with the game's process, and go on if only the server
+is stopped and started again.
 
 ## Metrics of every server
 
@@ -91,7 +96,7 @@ There are two streams, `group` for `SubscribeGroupUpdates` and `simulation` for
 | `minerva_stream_messages_dropped_total` | counter | `stream` | Updates that were overwritten before a subscriber that fell behind could get them. Includes updates of a side it did not ask for. |
 | `minerva_stream_clients` | gauge | `stream` | Subscribers connected now. |
 | `minerva_stream_clients_connected_total` | counter | `stream` | Subscriptions started. |
-| `minerva_stream_clients_disconnected_total` | counter | `stream`, `reason` | Subscriptions ended. `client_gone`: the client left. `lagged`: it fell behind and was aborted, so it has to subscribe again. `server_stopped`: hardly ever seen, as the endpoint stops as well. |
+| `minerva_stream_clients_disconnected_total` | counter | `stream`, `reason` | Subscriptions ended. `client_gone`: the client left. `lagged`: it fell behind and was aborted, so it has to subscribe again. `server_stopped`: the server ended it. Hardly ever seen, as the endpoint usually stops as well. |
 | `minerva_grpc_requests_total` | counter | `method`, `code` | Responses by RPC, such as `GroupService/ListGroups`, and gRPC status code, such as `NotFound`. A subscription counts once, with the code it started with. Calls to anything that is not in the contract have the method `other`. |
 
 A message counts as sent once it is queued for the connection. If the client leaves at that moment,
@@ -160,8 +165,8 @@ takes about 50 µs for 1000 units.
 | `minerva_arma_ai_units` | gauge | | Living soldiers and crew members that no player controls, on any machine. |
 
 The gauges and `minerva_arma_push_turns_total` come from one call every 5 s. The gauges are missing
-before the first one, and are cleared when a mission ends. If the game still runs the addon's handler
-after that, the last values stay until the next mission starts. The other counters go on across missions.
+before the first one, when a mission ends, and whenever there was no call for 20 s, such as while the
+game hangs or is paused. The counters go on across missions.
 
 The addon starts a push cycle with a `sim:state` call, so
 `rate(minerva_engine_updates_received_total{kind="simulation_state"}[1m])` is the number of cycles per

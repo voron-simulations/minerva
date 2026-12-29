@@ -10,7 +10,8 @@ use tonic::transport::Server;
 
 use crate::commands::{CommandSink, Dispatcher};
 use crate::metrics::{
-    self, AdapterMetrics, DEFAULT_METRICS_ADDR, GrpcMetrics, GrpcMetricsLayer, MetricsEndpoint,
+    self, AdapterMetrics, DEFAULT_METRICS_ADDR, GrpcMetrics, GrpcMetricsLayer, Limits,
+    MetricsEndpoint,
 };
 use crate::proto::command_service_server::CommandServiceServer;
 use crate::proto::group_service_server::GroupServiceServer;
@@ -169,7 +170,7 @@ impl ServerHandle {
                             // still answered while connections drain.
                             let metrics = match metrics::bind(metrics_addr).await {
                                 Ok((listener, local_addr)) => {
-                                    tokio::spawn(metrics::serve(listener, registry));
+                                    tokio::spawn(metrics::serve(listener, registry, Limits::default()));
                                     MetricsEndpoint::Listening(local_addr)
                                 }
                                 Err(reason) => MetricsEndpoint::Failed(reason),

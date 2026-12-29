@@ -45,6 +45,7 @@ label_enum! {
         ClientGone => "client_gone",
         /// It fell too far behind and was aborted.
         Lagged => "lagged",
+        /// Also if only the task that served it ended early.
         ServerStopped => "server_stopped",
     }
 }
@@ -167,6 +168,7 @@ impl GrpcMetrics {
         Subscriber {
             metrics: self.clone(),
             stream,
+            reason: Disconnect::ServerStopped,
         }
     }
 
@@ -209,10 +211,13 @@ impl GrpcMetrics {
     }
 }
 
-/// A subscriber that was counted as connected, until [`Subscriber::disconnected`].
+/// A subscriber that was counted as connected. Counts it as disconnected when
+/// dropped, so that it does not stay in the number of those connected if the task
+/// that serves it is cancelled or panics.
 pub(crate) struct Subscriber {
     metrics: GrpcMetrics,
     stream: Stream,
+    reason: Disconnect,
 }
 
 impl Subscriber {
@@ -231,8 +236,14 @@ impl Subscriber {
             .inc_by(messages);
     }
 
-    pub(crate) fn disconnected(self, reason: Disconnect) {
-        let stream = self.stream;
+    pub(crate) fn disconnected(mut self, reason: Disconnect) {
+        self.reason = reason;
+    }
+}
+
+impl Drop for Subscriber {
+    fn drop(&mut self) {
+        let Self { stream, reason, .. } = *self;
         self.metrics
             .clients
             .get_or_create(&StreamLabels { stream })
@@ -312,5 +323,54 @@ where
                 }))
             }))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::metrics::value_of;
+
+    /// Connected now, and disconnected for `reason`.
+    fn clients(metrics: &GrpcMetrics, reason: Disconnect) -> [Option<f64>; 2] {
+        let ended = format!(
+            "minerva_stream_clients_disconnected_total{{stream=\"group\",reason=\"{}\"}}",
+            reason.as_str()
+        );
+        ["minerva_stream_clients{stream=\"group\"}", &ended]
+            .map(|series| value_of(series, |registry| metrics.register(registry)))
+    }
+
+    #[test]
+    fn a_subscriber_is_disconnected_once_whatever_the_reason() {
+        for &reason in Disconnect::ALL {
+            let metrics = GrpcMetrics::default();
+            let subscriber = metrics.subscribed(Stream::Group);
+            assert_eq!(clients(&metrics, reason), [Some(1.0), Some(0.0)]);
+            subscriber.disconnected(reason);
+            assert_eq!(clients(&metrics, reason), [Some(0.0), Some(1.0)]);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_subscriber_whose_task_ends_early_is_disconnected() {
+        let metrics = GrpcMetrics::default();
+        let subscriber = metrics.subscribed(Stream::Group);
+        let cancelled = tokio::spawn(async move {
+            std::future::pending::<()>().await;
+            subscriber.disconnected(Disconnect::ClientGone);
+        });
+        let subscriber = metrics.subscribed(Stream::Group);
+        let panicking = tokio::spawn(async move {
+            let _subscriber = subscriber;
+            panic!("on purpose");
+        });
+        let stopped = Disconnect::ServerStopped;
+        assert_eq!(clients(&metrics, stopped), [Some(2.0), Some(0.0)]);
+
+        cancelled.abort();
+        assert!(cancelled.await.is_err_and(|err| err.is_cancelled()));
+        assert!(panicking.await.is_err_and(|err| err.is_panic()));
+        assert_eq!(clients(&metrics, stopped), [Some(0.0), Some(2.0)]);
     }
 }

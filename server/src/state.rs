@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use parking_lot::RwLock;
+use parking_lot::{RwLock, RwLockWriteGuard};
 use tokio::sync::broadcast;
 
 use crate::ids::{GroupId, UnitId};
@@ -137,12 +137,20 @@ impl StateCache {
 
     // --- writes (engine thread) ---
 
+    /// The lock for a write, which is recorded. Only once it is held: time spent
+    /// between two writes gives a busy reader another chance to get in first, which
+    /// costs the writer far more than the recording does.
+    fn write(&self, update: EngineUpdate) -> RwLockWriteGuard<'_, Inner> {
+        let inner = self.inner.write();
+        self.metrics.update_received(update);
+        inner
+    }
+
     /// Upserts a single unit without otherwise touching group membership.
     /// Re-broadcasts its (new) group, and its previous group if this moved
     /// it away from one, since both groups' joined views just changed.
     pub fn upsert_unit(&self, unit: proto::Unit) {
-        self.metrics.update_received(EngineUpdate::UnitUpsert);
-        let mut inner = self.inner.write();
+        let mut inner = self.write(EngineUpdate::UnitUpsert);
         let id = UnitId::from(unit.id.as_str());
         let new_group = GroupId::from(unit.group_id.as_str());
         let old_group = inner
@@ -175,8 +183,7 @@ impl StateCache {
     /// Removes a unit and re-broadcasts the group it belonged to, since its
     /// joined view just lost a member.
     pub fn remove_unit(&self, id: &UnitId) -> Option<proto::Unit> {
-        self.metrics.update_received(EngineUpdate::UnitRemoval);
-        let mut inner = self.inner.write();
+        let mut inner = self.write(EngineUpdate::UnitRemoval);
         // `before` must be captured while the unit is still in `units`:
         // `joined_group` derives membership from that map, so computing it
         // after removal would already reflect the unit gone on both sides
@@ -203,9 +210,8 @@ impl StateCache {
     /// a removal for the old id: a subscriber filtered to the old side has
     /// no other way to learn this group no longer matches its filter.
     pub fn upsert_group(&self, mut group: proto::Group) {
-        self.metrics.update_received(EngineUpdate::GroupUpsert);
         group.units = Vec::new();
-        let mut inner = self.inner.write();
+        let mut inner = self.write(EngineUpdate::GroupUpsert);
         let id = GroupId::from(group.id.as_str());
         let before = inner.joined_group(&id);
         self.replace_group_fields(&mut inner, &id, group);
@@ -222,9 +228,8 @@ impl StateCache {
     /// Broadcasts every group whose joined view changed: this group, plus
     /// any other group that lost a member to it.
     pub fn upsert_group_with_units(&self, mut group: proto::Group, mut units: Vec<proto::Unit>) {
-        self.metrics.update_received(EngineUpdate::GroupUpsert);
         group.units = Vec::new();
-        let mut inner = self.inner.write();
+        let mut inner = self.write(EngineUpdate::GroupUpsert);
         let group_id = GroupId::from(group.id.as_str());
         for unit in &mut units {
             unit.group_id = group_id.to_string();
@@ -321,8 +326,7 @@ impl StateCache {
     /// single removal. Returns the group as it was just before removal
     /// (including its units), or `None` if it wasn't cached.
     pub fn remove_group(&self, id: &GroupId) -> Option<proto::Group> {
-        self.metrics.update_received(EngineUpdate::GroupRemoval);
-        let mut inner = self.inner.write();
+        let mut inner = self.write(EngineUpdate::GroupRemoval);
         if !inner.groups.contains_key(id) {
             return None;
         }
@@ -342,13 +346,11 @@ impl StateCache {
     }
 
     pub fn set_simulation_info(&self, info: SimulationInfo) {
-        self.metrics.update_received(EngineUpdate::SimulationInfo);
-        self.inner.write().simulation_info = Some(info.into());
+        self.write(EngineUpdate::SimulationInfo).simulation_info = Some(info.into());
     }
 
     pub fn set_simulation_state(&self, state: proto::SimulationStateUpdate) {
-        self.metrics.update_received(EngineUpdate::SimulationState);
-        let mut inner = self.inner.write();
+        let mut inner = self.write(EngineUpdate::SimulationState);
         inner.simulation_state = Some(state);
         let event = SimulationEvent {
             sequence: inner.next_sequence(),
@@ -358,8 +360,7 @@ impl StateCache {
     }
 
     pub fn set_locations(&self, locations: Vec<proto::Location>) {
-        self.metrics.update_received(EngineUpdate::Locations);
-        self.inner.write().locations = locations;
+        self.write(EngineUpdate::Locations).locations = locations;
     }
 
     /// Drops all cached state, broadcasting a removal for every group that
@@ -368,8 +369,7 @@ impl StateCache {
     /// affect existing subscriptions or in-flight commands — see
     /// [`crate::Dispatcher::cancel_all`] for that.
     pub fn clear(&self) {
-        self.metrics.update_received(EngineUpdate::Reset);
-        let mut inner = self.inner.write();
+        let mut inner = self.write(EngineUpdate::Reset);
         let ids: Vec<String> = inner.groups.keys().map(GroupId::to_string).collect();
         // Keep the sequence monotonic: subscribers discard events at or below
         // their snapshot's sequence, so resetting it would silently drop these

@@ -3,7 +3,7 @@
 
 use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use minerva_server::metrics::with_series;
 use minerva_server::{label_enum, label_value};
@@ -185,7 +185,7 @@ impl ArmaMetrics {
     }
 
     pub fn report(&self, health: Health, turns: PushTurns) {
-        self.health.set(Some(health));
+        self.health.set(Some((health, Instant::now())));
         for (result, count) in [(Turn::Pushed, turns.pushed), (Turn::Skipped, turns.skipped)] {
             let labels = TurnLabels { result };
             self.push_turns
@@ -194,8 +194,8 @@ impl ArmaMetrics {
         }
     }
 
-    /// For when the mission is over: without it, the last frame rate would be
-    /// reported for as long as the process lives.
+    /// For when the mission is over, so that its numbers do not stay for the rest of
+    /// [`HEALTH_LIFETIME`].
     pub fn forget_health(&self) {
         self.health.set(None);
     }
@@ -235,23 +235,32 @@ impl ArmaMetrics {
     }
 }
 
-/// `None` while no mission has reported, in which case there are no series either.
+/// How long a report counts as the present state: a few of the 5 s between reports.
+/// They also stop without a `reset`, or go on for a moment after it, depending on how
+/// a mission ends.
+const HEALTH_LIFETIME: Duration = Duration::from_secs(20);
+
+/// The last report and when it came. `None` while no mission has reported. Without a
+/// recent one there are no series either.
 #[derive(Debug, Clone, Default)]
-struct LatestHealth(Arc<Mutex<Option<Health>>>);
+struct LatestHealth(Arc<Mutex<Option<(Health, Instant)>>>);
 
 impl LatestHealth {
-    fn get(&self) -> Option<Health> {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    fn at(&self, now: Instant) -> Option<Health> {
+        let latest = *self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        latest
+            .filter(|(_, since)| now.saturating_duration_since(*since) <= HEALTH_LIFETIME)
+            .map(|(health, _)| health)
     }
 
-    fn set(&self, health: Option<Health>) {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = health;
+    fn set(&self, report: Option<(Health, Instant)>) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = report;
     }
 }
 
 impl Collector for LatestHealth {
     fn encode(&self, mut encoder: DescriptorEncoder) -> fmt::Result {
-        let Some(health) = self.get() else {
+        let Some(health) = self.at(Instant::now()) else {
             return Ok(());
         };
         for (name, help, value) in [
@@ -290,5 +299,61 @@ impl Collector for LatestHealth {
             ConstGauge::new(value).encode(metric)?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HEALTH: Health = Health {
+        fps: 50.0,
+        fps_min: 40.0,
+        mission_seconds: 60.0,
+        players: 1,
+        ai_units: 2,
+        watched_groups: 3,
+    };
+
+    #[test]
+    fn health_expires_when_the_reports_stop() {
+        let metrics = ArmaMetrics::default();
+        let turns = PushTurns {
+            pushed: 0,
+            skipped: 0,
+        };
+        let before = Instant::now();
+        metrics.report(HEALTH, turns);
+        let after = Instant::now();
+
+        let fps = |now| metrics.health.at(now).map(|health| health.fps);
+        assert_eq!(fps(before + HEALTH_LIFETIME), Some(50.0));
+        let expired = after + HEALTH_LIFETIME + Duration::from_millis(1);
+        assert_eq!(fps(expired), None);
+
+        // The next mission's.
+        metrics.health.set(Some((HEALTH, expired)));
+        assert_eq!(fps(expired), Some(50.0));
+    }
+
+    #[test]
+    fn expired_health_has_no_series() {
+        let Some(long_ago) = Instant::now().checked_sub(HEALTH_LIFETIME * 2) else {
+            return; // the machine has only just started
+        };
+        let metrics = ArmaMetrics::default();
+        let mut registry = Registry::default();
+        metrics.register(&mut registry);
+        let has_fps = || {
+            let mut text = String::new();
+            let encoded =
+                prometheus_client::encoding::prometheus_text::encode(&mut text, &registry);
+            assert!(encoded.is_ok());
+            text.contains("minerva_arma_fps")
+        };
+        metrics.health.set(Some((HEALTH, Instant::now())));
+        assert!(has_fps());
+        metrics.health.set(Some((HEALTH, long_ago)));
+        assert!(!has_fps());
     }
 }
