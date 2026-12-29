@@ -178,17 +178,23 @@ struct EngineUpdateLabels {
 
 pub(crate) struct StateMetrics {
     updates: Family<EngineUpdateLabels, Counter>,
+    /// The counters in `updates`, in the order of the enum: looking one up in the
+    /// family takes a lock and a hash, which shows in the time the game spends on
+    /// an update.
+    by_kind: [Counter; EngineUpdate::ALL.len()],
     last_update: Gauge<f64, AtomicU64>,
 }
 
 impl Default for StateMetrics {
     fn default() -> Self {
-        let kinds = EngineUpdate::ALL.iter();
+        let updates = Family::<EngineUpdateLabels, Counter>::default();
+        let by_kind = std::array::from_fn(|index| {
+            let kind = EngineUpdate::ALL[index];
+            updates.get_or_create(&EngineUpdateLabels { kind }).clone()
+        });
         Self {
-            updates: with_series(
-                Family::default(),
-                kinds.map(|&kind| EngineUpdateLabels { kind }),
-            ),
+            updates,
+            by_kind,
             last_update: Gauge::default(),
         }
     }
@@ -196,9 +202,7 @@ impl Default for StateMetrics {
 
 impl StateMetrics {
     pub(crate) fn update_received(&self, kind: EngineUpdate) {
-        self.updates
-            .get_or_create(&EngineUpdateLabels { kind })
-            .inc();
+        self.by_kind[kind as usize].inc();
         self.last_update.set(unix_seconds());
     }
 
