@@ -8,7 +8,9 @@ use tokio::sync::oneshot;
 use tonic::Status;
 
 use crate::ids::{CommandId, CommandIdAllocator, GroupId};
+use crate::metrics::{CommandMetrics, CommandResult, ReceivedCommand};
 use crate::proto;
+use crate::proto::send_command_request::Command as Oneof;
 use crate::state::StateCache;
 
 /// The kind of a [`Command`], and so the unit in which a [`CommandSink`] claims
@@ -37,6 +39,31 @@ impl CommandKind {
         CommandKind::Support,
         CommandKind::Stop,
     ];
+
+    /// The name used in metrics.
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            CommandKind::Move => "move",
+            CommandKind::SearchAndDestroy => "search_and_destroy",
+            CommandKind::DefendZone => "defend_zone",
+            CommandKind::Patrol => "patrol",
+            CommandKind::Support => "support",
+            CommandKind::Stop => "stop",
+        }
+    }
+}
+
+impl From<&Oneof> for CommandKind {
+    fn from(command: &Oneof) -> Self {
+        match command {
+            Oneof::Move(_) => CommandKind::Move,
+            Oneof::SearchAndDestroy(_) => CommandKind::SearchAndDestroy,
+            Oneof::DefendZone(_) => CommandKind::DefendZone,
+            Oneof::Patrol(_) => CommandKind::Patrol,
+            Oneof::Support(_) => CommandKind::Support,
+            Oneof::Stop(_) => CommandKind::Stop,
+        }
+    }
 }
 
 impl From<CommandKind> for proto::CommandKind {
@@ -162,7 +189,7 @@ impl Command {
     }
 }
 
-/// A well-formed [`proto::SendCommandRequest`] whose references have not been
+/// A well-formed command of a [`proto::SendCommandRequest`] whose references have not been
 /// checked against the cache yet. Separate from [`Command`] so that an
 /// unresolved zone cannot be dispatched to an engine.
 #[derive(Debug, Clone, PartialEq)]
@@ -214,9 +241,7 @@ impl CommandRequest {
         }
     }
 
-    pub(crate) fn from_proto(request: proto::SendCommandRequest) -> Result<Self, Status> {
-        use proto::send_command_request::Command as Oneof;
-
+    pub(crate) fn from_proto(command: Oneof) -> Result<Self, Status> {
         let require_position = |position: Option<proto::CommandTarget>| {
             position
                 .ok_or_else(|| Status::invalid_argument("position is required"))
@@ -229,10 +254,7 @@ impl CommandRequest {
             Ok(group_id.into())
         };
 
-        let command = match request
-            .command
-            .ok_or_else(|| Status::invalid_argument("command is required"))?
-        {
+        let command = match command {
             Oneof::Move(c) => Command::Move {
                 group_id: require_group_id(c.group_id)?,
                 position: require_position(c.position)?,
@@ -348,6 +370,7 @@ pub struct Dispatcher {
     // the same thread, inside `dispatch()`) needs that reentrant call to
     // succeed rather than deadlock on a lock its own caller already holds.
     pending: Pending,
+    metrics: CommandMetrics,
 }
 
 impl Dispatcher {
@@ -361,7 +384,12 @@ impl Dispatcher {
             timeout,
             ids: CommandIdAllocator::default(),
             pending: ReentrantMutex::new(RefCell::new(HashMap::new())),
+            metrics: CommandMetrics::default(),
         }
+    }
+
+    pub(crate) fn metrics(&self) -> &CommandMetrics {
+        &self.metrics
     }
 
     /// The command kinds the sink claims, sorted and without repeats. The only
@@ -378,12 +406,30 @@ impl Dispatcher {
     /// [`Dispatcher::complete`], up to the configured timeout. A kind the sink
     /// does not support fails as "not supported" without reaching it.
     pub async fn send(&self, command: Command) -> CommandOutcome {
+        let received = self.metrics.received(command.kind());
+        self.send_received(command, received).await
+    }
+
+    /// [`Dispatcher::send`] for a command that was already counted as received.
+    pub(crate) async fn send_received(
+        &self,
+        command: Command,
+        received: ReceivedCommand<'_>,
+    ) -> CommandOutcome {
+        let (outcome, result) = self.dispatch(command).await;
+        received.complete(result);
+        outcome
+    }
+
+    async fn dispatch(&self, command: Command) -> (CommandOutcome, CommandResult) {
+        let failure = |reason: &str, result| (CommandOutcome::Failure(reason.to_string()), result);
         // This is the only path to `CommandSink::dispatch`, so checking here
         // (not in the gRPC layer) is what guarantees an embedder calling
         // `send` directly cannot hand a sink a kind it never claimed.
         if !self.supports(command.kind()) {
-            return CommandOutcome::Failure(NOT_SUPPORTED.to_string());
+            return failure(NOT_SUPPORTED, CommandResult::Unsupported);
         }
+        let _pending = self.metrics.pending();
         let id = self.ids.next();
         let (tx, rx) = oneshot::channel();
         let _guard;
@@ -410,10 +456,16 @@ impl Dispatcher {
         }
 
         match tokio::time::timeout(self.timeout, rx).await {
-            Ok(Ok(outcome)) => outcome,
-            // Sender was dropped without completing, e.g. via cancel_all().
-            Ok(Err(_)) => CommandOutcome::Failure(CANCELLED.to_string()),
-            Err(_) => CommandOutcome::Failure(TIMED_OUT.to_string()),
+            Ok(Ok(outcome)) => {
+                let result = match &outcome {
+                    CommandOutcome::Success => CommandResult::Success,
+                    CommandOutcome::Failure(_) => CommandResult::Failed,
+                };
+                (outcome, result)
+            }
+            // Its sender was dropped, by cancel_all().
+            Ok(Err(_)) => failure(CANCELLED, CommandResult::Cancelled),
+            Err(_) => failure(TIMED_OUT, CommandResult::TimedOut),
         }
     }
 
@@ -431,9 +483,9 @@ impl Dispatcher {
 
     /// Fails every pending command, e.g. on a simulation reset.
     pub fn cancel_all(&self) {
-        for (_, tx) in self.pending.lock().borrow_mut().drain() {
-            let _ = tx.send(CommandOutcome::Failure(CANCELLED.to_string()));
-        }
+        // Dropping a sender without an outcome is what tells `send` that this,
+        // and not the engine, ended the command.
+        self.pending.lock().borrow_mut().clear();
     }
 }
 
@@ -471,12 +523,6 @@ mod tests {
         }
     }
 
-    fn oneof(command: proto::send_command_request::Command) -> proto::SendCommandRequest {
-        proto::SendCommandRequest {
-            command: Some(command),
-        }
-    }
-
     fn expect_err(result: Result<CommandRequest, Status>) -> Status {
         match result {
             Ok(_) => panic!("expected an error"),
@@ -485,21 +531,11 @@ mod tests {
     }
 
     #[test]
-    fn from_proto_rejects_missing_command() {
-        let err = expect_err(CommandRequest::from_proto(proto::SendCommandRequest {
-            command: None,
-        }));
-        assert_eq!(err.code(), tonic::Code::InvalidArgument);
-    }
-
-    #[test]
     fn from_proto_rejects_empty_group_id() {
-        let request = oneof(proto::send_command_request::Command::Move(
-            proto::MoveCommand {
-                position: Some(proto::CommandTarget::default()),
-                group_id: String::new(),
-            },
-        ));
+        let request = Oneof::Move(proto::MoveCommand {
+            position: Some(proto::CommandTarget::default()),
+            group_id: String::new(),
+        });
         assert_eq!(
             expect_err(CommandRequest::from_proto(request)).code(),
             tonic::Code::InvalidArgument
@@ -508,13 +544,11 @@ mod tests {
 
     #[test]
     fn from_proto_rejects_empty_support_type() {
-        let request = oneof(proto::send_command_request::Command::Support(
-            proto::SupportCommand {
-                supporter_group_id: "g1".to_string(),
-                supported_group_id: "g2".to_string(),
-                support_type: String::new(),
-            },
-        ));
+        let request = Oneof::Support(proto::SupportCommand {
+            supporter_group_id: "g1".to_string(),
+            supported_group_id: "g2".to_string(),
+            support_type: String::new(),
+        });
         assert_eq!(
             expect_err(CommandRequest::from_proto(request)).code(),
             tonic::Code::InvalidArgument
@@ -523,12 +557,10 @@ mod tests {
 
     #[test]
     fn from_proto_rejects_move_without_position() {
-        let request = oneof(proto::send_command_request::Command::Move(
-            proto::MoveCommand {
-                position: None,
-                group_id: "g1".to_string(),
-            },
-        ));
+        let request = Oneof::Move(proto::MoveCommand {
+            position: None,
+            group_id: "g1".to_string(),
+        });
         assert_eq!(
             expect_err(CommandRequest::from_proto(request)).code(),
             tonic::Code::InvalidArgument
@@ -537,13 +569,11 @@ mod tests {
 
     #[test]
     fn from_proto_rejects_patrol_without_waypoints() {
-        let request = oneof(proto::send_command_request::Command::Patrol(
-            proto::PatrolCommand {
-                group_id: "g1".to_string(),
-                waypoints: Vec::new(),
-                r#loop: false,
-            },
-        ));
+        let request = Oneof::Patrol(proto::PatrolCommand {
+            group_id: "g1".to_string(),
+            waypoints: Vec::new(),
+            r#loop: false,
+        });
         assert_eq!(
             expect_err(CommandRequest::from_proto(request)).code(),
             tonic::Code::InvalidArgument
@@ -552,16 +582,14 @@ mod tests {
 
     #[test]
     fn from_proto_accepts_valid_move() {
-        let request = oneof(proto::send_command_request::Command::Move(
-            proto::MoveCommand {
-                position: Some(proto::CommandTarget {
-                    x: 1.0,
-                    y: 2.0,
-                    z: Some(3.0),
-                }),
-                group_id: "g1".to_string(),
-            },
-        ));
+        let request = Oneof::Move(proto::MoveCommand {
+            position: Some(proto::CommandTarget {
+                x: 1.0,
+                y: 2.0,
+                z: Some(3.0),
+            }),
+            group_id: "g1".to_string(),
+        });
         let command = match CommandRequest::from_proto(request) {
             Ok(CommandRequest::Complete(command)) => command,
             other => panic!("expected a complete command, got {other:?}"),
@@ -569,47 +597,42 @@ mod tests {
         assert_eq!(command.group_id(), &GroupId::from("g1"));
     }
 
-    fn defend(zone_id: &str, position: Option<proto::CommandTarget>) -> proto::SendCommandRequest {
-        oneof(proto::send_command_request::Command::DefendZone(
-            proto::DefendZoneCommand {
-                group_id: "g1".to_string(),
-                zone_id: zone_id.to_string(),
-                position,
-            },
-        ))
+    fn defend(zone_id: &str, position: Option<proto::CommandTarget>) -> Oneof {
+        Oneof::DefendZone(proto::DefendZoneCommand {
+            group_id: "g1".to_string(),
+            zone_id: zone_id.to_string(),
+            position,
+        })
     }
 
     /// One request per command kind that takes coordinates; for a patrol the bad
     /// ones are not the first waypoint, so that all of them have to be checked.
-    fn requests_with_target(
-        position: proto::CommandTarget,
-    ) -> Vec<(&'static str, proto::SendCommandRequest)> {
-        use proto::send_command_request::Command as Oneof;
+    fn requests_with_target(position: proto::CommandTarget) -> Vec<(&'static str, Oneof)> {
         vec![
             (
                 "move",
-                oneof(Oneof::Move(proto::MoveCommand {
+                Oneof::Move(proto::MoveCommand {
                     position: Some(position),
                     group_id: "g1".to_string(),
-                })),
+                }),
             ),
             (
                 "search_and_destroy",
-                oneof(Oneof::SearchAndDestroy(proto::SearchAndDestroyCommand {
+                Oneof::SearchAndDestroy(proto::SearchAndDestroyCommand {
                     position: Some(position),
                     group_id: "g1".to_string(),
-                })),
+                }),
             ),
             ("defend_zone", defend("", Some(position))),
             // The position wins over the zone, so a bad one is not rescued by it.
             ("defend_zone with a zone", defend("z1", Some(position))),
             (
                 "patrol",
-                oneof(Oneof::Patrol(proto::PatrolCommand {
+                Oneof::Patrol(proto::PatrolCommand {
                     group_id: "g1".to_string(),
                     waypoints: vec![proto::CommandTarget::default(), position],
                     r#loop: false,
-                })),
+                }),
             ),
         ]
     }
@@ -645,22 +668,18 @@ mod tests {
         }
     }
 
-    fn support(supporter: &str, supported: &str) -> proto::SendCommandRequest {
-        oneof(proto::send_command_request::Command::Support(
-            proto::SupportCommand {
-                supporter_group_id: supporter.to_string(),
-                supported_group_id: supported.to_string(),
-                support_type: "medical".to_string(),
-            },
-        ))
+    fn support(supporter: &str, supported: &str) -> Oneof {
+        Oneof::Support(proto::SupportCommand {
+            supporter_group_id: supporter.to_string(),
+            supported_group_id: supported.to_string(),
+            support_type: "medical".to_string(),
+        })
     }
 
-    fn stop(group_id: &str) -> proto::SendCommandRequest {
-        oneof(proto::send_command_request::Command::Stop(
-            proto::StopCommand {
-                group_id: group_id.to_string(),
-            },
-        ))
+    fn stop(group_id: &str) -> Oneof {
+        Oneof::Stop(proto::StopCommand {
+            group_id: group_id.to_string(),
+        })
     }
 
     fn cache_with_groups(ids: &[&str]) -> StateCache {
@@ -675,7 +694,7 @@ mod tests {
     }
 
     /// Parses and resolves, for the requests that are expected to be well-formed.
-    fn resolve(request: proto::SendCommandRequest, state: &StateCache) -> Result<Command, String> {
+    fn resolve(request: Oneof, state: &StateCache) -> Result<Command, String> {
         match CommandRequest::from_proto(request) {
             Ok(request) => request.resolve(state),
             Err(status) => panic!("unexpected {status}"),
@@ -685,9 +704,7 @@ mod tests {
     #[test]
     fn from_proto_rejects_incomplete_defend_support_and_stop() {
         let mut defend_without_group = defend("z1", None);
-        if let Some(proto::send_command_request::Command::DefendZone(c)) =
-            &mut defend_without_group.command
-        {
+        if let Oneof::DefendZone(c) = &mut defend_without_group {
             c.group_id.clear();
         }
         for (request, message) in [

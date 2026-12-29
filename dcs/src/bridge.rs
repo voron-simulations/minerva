@@ -7,7 +7,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use minerva_server::{GroupId, ServerConfig, ServerHandle, SimulationInfo, proto};
+use minerva_server::metrics::resolve_metrics_addr;
+use minerva_server::{
+    AdapterMetrics, GroupId, MetricsEndpoint, ServerConfig, ServerHandle, SimulationInfo, proto,
+};
 use mlua::{FromLua, IntoLua, Lua, LuaString, Table, Value};
 use parking_lot::Mutex;
 
@@ -22,10 +25,17 @@ const LISTEN_ADDR_ENV: &str = "MINERVA_LISTEN_ADDR";
 
 const DEFAULT_LISTEN_ADDR: &str = "127.0.0.1:50051";
 
+/// The same for the address metrics are served on.
+const METRICS_ADDR_ENV: &str = "MINERVA_METRICS_ADDR";
+
+/// `SimulationInfo.engine`, and the adapter's name in metrics.
+const ENGINE: &str = "dcs";
+
 /// The server and the running mission. DCS gives every mission a Lua state of its
 /// own while the server should outlive them, so this belongs to the process.
 pub struct Adapter {
     command_timeout: Duration,
+    default_metrics_addr: SocketAddr,
     /// Separate from `running`: the gRPC threads fill it while they hold the
     /// dispatcher's lock, which the simulation thread takes while it holds
     /// `running`.
@@ -55,14 +65,23 @@ struct Running {
 pub fn global() -> Arc<Adapter> {
     static ADAPTER: OnceLock<Arc<Adapter>> = OnceLock::new();
     ADAPTER
-        .get_or_init(|| Arc::new(Adapter::new(ServerConfig::default().command_timeout)))
+        .get_or_init(|| {
+            let defaults = ServerConfig::default();
+            Arc::new(Adapter::new(
+                defaults.command_timeout,
+                defaults.metrics_addr,
+            ))
+        })
         .clone()
 }
 
 impl Adapter {
-    pub fn new(command_timeout: Duration) -> Self {
+    /// Metrics are served on `default_metrics_addr` unless something else is
+    /// configured.
+    pub fn new(command_timeout: Duration, default_metrics_addr: SocketAddr) -> Self {
         Self {
             command_timeout,
+            default_metrics_addr,
             queue: Arc::new(OrderQueue::new(command_timeout)),
             running: Mutex::new(None),
             script_loaded: AtomicBool::new(false),
@@ -96,20 +115,26 @@ impl Adapter {
         // There are no bounds without a point.
         let wind_point = *points.first().ok_or("nothing on the map")?;
         let mission = Mission::new(midnight);
+        let mut problems = info.problems;
 
         let mut guard = self.running.lock();
         let running = match guard.take() {
             Some(running) => guard.insert(running),
-            None => guard.insert(Running {
-                server: self.spawn_server(info.listen_address)?,
-                mission: None,
-            }),
+            None => {
+                let (server, problem) =
+                    self.spawn_server(info.listen_address, info.metrics_address)?;
+                problems.extend(problem);
+                guard.insert(Running {
+                    server,
+                    mission: None,
+                })
+            }
         };
         self.reset(running);
         let state = running.server.state();
         state.set_locations(info.airbases.iter().filter_map(model::location).collect());
         state.set_simulation_info(SimulationInfo {
-            engine: "dcs".to_string(),
+            engine: ENGINE.to_string(),
             world_name: info.theatre,
             world_bounds,
             geo_reference: None,
@@ -124,24 +149,41 @@ impl Adapter {
         Ok(Started {
             address: running.server.local_addr(),
             wind_point,
-            problems: info.problems,
+            problems,
         })
     }
 
-    fn spawn_server(&self, configured: Option<String>) -> Result<ServerHandle, String> {
-        // `var_os`, so that a value that is not UTF-8 fails to parse below
-        // instead of being taken for unset.
-        let from_env = std::env::var_os(LISTEN_ADDR_ENV);
-        let from_env = from_env.as_deref().map(|value| value.to_string_lossy());
-        let address = listen_address(configured.as_deref(), from_env.as_deref());
+    /// Also returns what is wrong with the metrics endpoint, if anything.
+    fn spawn_server(
+        &self,
+        listen_configured: Option<String>,
+        metrics_configured: Option<String>,
+    ) -> Result<(ServerHandle, Option<String>), String> {
+        let from_env = env_value(LISTEN_ADDR_ENV);
+        let address = configured(listen_configured.as_deref(), from_env.as_deref())
+            .unwrap_or(DEFAULT_LISTEN_ADDR);
+        let from_env = env_value(METRICS_ADDR_ENV);
+        let (metrics_addr, bad_address) = resolve_metrics_addr(
+            configured(metrics_configured.as_deref(), from_env.as_deref()),
+            self.default_metrics_addr,
+        );
         let config = ServerConfig {
             addr: address
                 .parse()
                 .map_err(|err| format!("invalid address {address:?}: {err}"))?,
             command_timeout: self.command_timeout,
+            metrics_addr,
         };
-        ServerHandle::spawn(config, self.queue.clone())
-            .map_err(|err| format!("cannot listen on {address}: {err}"))
+        let metrics = AdapterMetrics::new(ENGINE, env!("CARGO_PKG_VERSION"));
+        let server = ServerHandle::spawn(config, self.queue.clone(), metrics)
+            .map_err(|err| format!("cannot listen on {address}: {err}"))?;
+        let not_served = match server.metrics() {
+            MetricsEndpoint::Listening(_) => None,
+            MetricsEndpoint::Failed(reason) => Some(reason.clone()),
+        };
+        let problems: Vec<_> = bad_address.into_iter().chain(not_served).collect();
+        let problem = (!problems.is_empty()).then(|| problems.join("; "));
+        Ok((server, problem))
     }
 
     fn reset(&self, running: &mut Running) {
@@ -167,13 +209,17 @@ impl Adapter {
     }
 }
 
-/// An empty variable counts as unset, so that a line like `MINERVA_LISTEN_ADDR=`
-/// in a service definition does not stop the server from starting.
-fn listen_address<'a>(configured: Option<&'a str>, from_env: Option<&'a str>) -> &'a str {
-    from_env
-        .filter(|address| !address.is_empty())
-        .or(configured)
-        .unwrap_or(DEFAULT_LISTEN_ADDR)
+/// `var_os`, so that a value that is not UTF-8 fails to parse later instead of
+/// being taken for unset.
+fn env_value(name: &str) -> Option<String> {
+    std::env::var_os(name).map(|value| value.to_string_lossy().into_owned())
+}
+
+/// The environment goes before the configuration file. An empty variable counts as
+/// unset, so that a line like `MINERVA_LISTEN_ADDR=` in a service definition does
+/// not stop the server from starting.
+fn configured<'a>(from_file: Option<&'a str>, from_env: Option<&'a str>) -> Option<&'a str> {
+    from_env.filter(|value| !value.is_empty()).or(from_file)
 }
 
 /// Builds the table `require("minerva_dcs")` returns.
@@ -406,6 +452,7 @@ struct MissionInfo {
     day: i64,
     abs_time: f64,
     listen_address: Option<String>,
+    metrics_address: Option<String>,
     airbases: Vec<Airbase>,
     /// Positions of all units, for the bounds of the world.
     units: Vec<Vec3>,
@@ -438,6 +485,12 @@ impl FromLua for MissionInfo {
             day: field(&info, "day")?,
             abs_time: field(&info, "abs_time")?,
             listen_address: field(&info, "listen_address")?,
+            // Not an error of the mission, whatever it is.
+            metrics_address: match field(&info, "metrics_address")? {
+                Value::Nil => None,
+                Value::String(address) => Some(text(&address)),
+                other => Some(other.type_name().to_string()),
+            },
             airbases,
             units,
             problems,
@@ -554,11 +607,11 @@ mod tests {
 
     #[test]
     fn the_environment_overrides_the_configured_address() {
-        assert_eq!(listen_address(None, None), DEFAULT_LISTEN_ADDR);
-        assert_eq!(listen_address(Some("a"), None), "a");
-        assert_eq!(listen_address(Some("a"), Some("")), "a");
-        assert_eq!(listen_address(Some("a"), Some("b")), "b");
-        assert_eq!(listen_address(None, Some("b")), "b");
+        assert_eq!(configured(None, None), None);
+        assert_eq!(configured(Some("a"), None), Some("a"));
+        assert_eq!(configured(Some("a"), Some("")), Some("a"));
+        assert_eq!(configured(Some("a"), Some("b")), Some("b"));
+        assert_eq!(configured(None, Some("b")), Some("b"));
     }
 
     #[test]

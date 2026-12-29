@@ -7,7 +7,11 @@
 use std::hint::black_box;
 
 use criterion::{Criterion, criterion_group, criterion_main};
-use minerva::init;
+
+/// Not the default port, which may be in use.
+fn extension() -> arma_rs::Extension {
+    minerva::extension(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+}
 
 fn quoted(s: &str) -> String {
     format!("\"{s}\"")
@@ -41,7 +45,7 @@ fn units_arg() -> String {
 }
 
 fn bench_group_upsert(c: &mut Criterion) {
-    let extension = init().testing();
+    let extension = extension().testing();
     let (_, code) = extension.call("start", Some(vec![quoted("127.0.0.1:0")]));
     assert_eq!(code, 0);
 
@@ -68,7 +72,7 @@ fn bench_group_upsert(c: &mut Criterion) {
 /// group on a route: here one with three vehicles behind its leader's, and a
 /// company-sized one.
 fn bench_followers_step(c: &mut Criterion) {
-    let extension = init().testing();
+    let extension = extension().testing();
     let follower =
         r#"[[12345.6,12345.6],["watching",[12345.6,12345.6],30.1,[[12345.6,12345.6],90.1,2]]]"#;
     for count in [3, 20] {

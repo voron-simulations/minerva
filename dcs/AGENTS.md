@@ -88,10 +88,11 @@ pwsh -c 'Invoke-Pester dcs/package/tests'     # needs Pester 5; also runs on Lin
   needs more of DCS, add it to the mock after checking the documentation.
 - In the mock, `os.clock` only moves with `mock.speed` and the costs a test sets, so pacing does
   not depend on the machine.
-- Tests listen on port 0 through a configuration file of their own. Unset
-  `MINERVA_LISTEN_ADDR` before running them, since it overrides that.
+- Tests listen on port 0 through a configuration file of their own, and `common::adapter()` serves
+  metrics on port 0. Unset `MINERVA_LISTEN_ADDR` and `MINERVA_METRICS_ADDR` before running them,
+  since they override that.
 - `module/tests/loader.rs` loads an installed package into a real Lua library, as DCS would. It
   is ignored by default. To run it, install the package into made-up folders (the
   `build-dcs.yml` workflow shows how), set `MINERVA_TEST_LUA` to the Lua 5.1 shared library,
   `MINERVA_TEST_DCS` and `MINERVA_TEST_SAVED_GAMES` to the folders, and pass `-- --ignored`. It
-  uses port 50051. On Linux, package `libminerva_dcs.so` under the name `minerva_dcs.dll`.
+  uses port 50051, and 9464 for metrics unless `MINERVA_METRICS_ADDR` says otherwise. On Linux, package `libminerva_dcs.so` under the name `minerva_dcs.dll`.

@@ -10,6 +10,7 @@ The engine-agnostic `minerva-server` library; engine adapters such as `../arma3/
 - `src/world.rs` — `SimulationInfo`, what an adapter hands to `StateCache::set_simulation_info`. Its `WorldBounds` is the only source for both `world_size` and `world_bounds` on the wire; invalid bounds are an error to the adapter.
 - `src/geo.rs` — transverse Mercator on WGS 84, both directions, pure. Checked against `tests/fixtures/transverse_mercator.csv`, which the script beside it regenerates and clients in other languages can reuse.
 - `src/commands.rs` — domain `Command` enum and its `CommandKind`, `CommandRequest` (a validated request whose group and zone references are resolved against the `StateCache` before it becomes a `Command`, so a sink never sees a zone id or an unknown group), `Target` (a command's destination, finite by construction), `CommandSink` trait (implemented by engines, which declare the kinds they execute via `supported()`), `Dispatcher` (copies that set once, refuses other kinds as "not supported" before the sink sees them, tracks in-flight commands until acked or timed out). `GetSimulationInfo` reports the dispatcher's set; an adapter's `SimulationInfo` has no such field.
+- `src/metrics/` — what the server counts and the HTTP endpoint that reports it; `../docs/metrics.md` has the full list. `mod.rs` has the metrics of the state and of commands and the `label_enum!` macro, `grpc.rs` those of requests and streams, `endpoint.rs` the listener. A new metric needs a line in that document. Labels are enums, never text from the simulation or a client. Register counters without `_total`, which is added.
 - `src/services/` — tonic service impls; thin wrappers over `StateCache`/`Dispatcher`.
 - `src/server.rs` — `ServerConfig`, `serve()` (embed in an existing runtime), `ServerHandle::spawn()` (owns its own runtime + thread; what engine plugins use).
 
@@ -23,10 +24,12 @@ buf generate   # run from server/
 
 ## Testing
 
-- `cargo test -p minerva-server` — unit tests (`src/*.rs`) plus `tests/grpc.rs` (real `ServerHandle` over a real socket).
+- `cargo test -p minerva-server` — unit tests (`src/*.rs`) plus `tests/grpc.rs` and `tests/metrics.rs` (real `ServerHandle` over a real socket).
 - `cargo llvm-cov -p minerva-server --ignore-filename-regex 'server/src/gen/'` — coverage, excluding generated code.
 - `cargo bench -p minerva-server` — `benches/state.rs` and `benches/geo.rs`; `cargo bench --workspace --exclude minerva-dcs-module --no-run` just checks it compiles (CI does this, not a full run).
 
 ## Gotchas
+
+- Metrics are served on a fixed port by default. Set `metrics_addr` to port 0 in tests and benchmarks.
 
 - `ServerHandle::shutdown`/`Drop` waits for tonic's graceful connection drain, bounded by an internal grace period (`server.rs`) — without that bound, a client sharing the same single-threaded async runtime as the caller (e.g. an unadorned `#[tokio::test]`) can deadlock it, since draining needs that same thread. Integration tests use `#[tokio::test(flavor = "multi_thread")]` to avoid relying on that fallback.

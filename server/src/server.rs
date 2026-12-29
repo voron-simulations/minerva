@@ -9,6 +9,10 @@ use tokio_stream::wrappers::TcpListenerStream;
 use tonic::transport::Server;
 
 use crate::commands::{CommandSink, Dispatcher};
+use crate::metrics::{
+    self, AdapterMetrics, DEFAULT_METRICS_ADDR, GrpcMetrics, GrpcMetricsLayer, Limits,
+    MetricsEndpoint,
+};
 use crate::proto::command_service_server::CommandServiceServer;
 use crate::proto::group_service_server::GroupServiceServer;
 use crate::proto::location_service_server::LocationServiceServer;
@@ -26,6 +30,9 @@ pub struct ServerConfig {
     /// How long [`Dispatcher::send`] waits for the engine to acknowledge a
     /// command before reporting it as failed, with the outcome unknown.
     pub command_timeout: Duration,
+    /// Where Prometheus can scrape `/metrics`. If the server cannot listen there
+    /// it runs without, see [`ServerHandle::metrics`].
+    pub metrics_addr: SocketAddr,
 }
 
 impl Default for ServerConfig {
@@ -33,6 +40,7 @@ impl Default for ServerConfig {
         Self {
             addr: SocketAddr::from(([127, 0, 0, 1], 50051)),
             command_timeout: Duration::from_secs(5),
+            metrics_addr: DEFAULT_METRICS_ADDR,
         }
     }
 }
@@ -49,16 +57,19 @@ async fn serve_on(
     listener: TcpListener,
     state: Arc<StateCache>,
     dispatcher: Arc<Dispatcher>,
+    metrics: GrpcMetrics,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> anyhow::Result<()> {
     let incoming = TcpListenerStream::new(listener);
     Server::builder()
+        .layer(GrpcMetricsLayer(metrics.clone()))
         .add_service(CommandServiceServer::new(CommandServiceImpl::new(
             state.clone(),
             dispatcher.clone(),
         )))
         .add_service(GroupServiceServer::new(GroupServiceImpl::new(
             state.clone(),
+            metrics.clone(),
         )))
         .add_service(LocationServiceServer::new(LocationServiceImpl::new(
             state.clone(),
@@ -66,6 +77,7 @@ async fn serve_on(
         .add_service(SimulationServiceServer::new(SimulationServiceImpl::new(
             state.clone(),
             dispatcher.clone(),
+            metrics,
         )))
         .add_service(UnitServiceServer::new(UnitServiceImpl::new(state)))
         .serve_with_incoming_shutdown(incoming, shutdown)
@@ -83,6 +95,8 @@ async fn serve_on(
 /// call [`Dispatcher::cancel_all`] independently of the server. That also
 /// means its `command_timeout` was already fixed at construction; there is
 /// no `ServerConfig` here for that setting to silently not apply to.
+///
+/// Does not serve metrics, which only [`ServerHandle::spawn`] does.
 pub async fn serve(
     addr: SocketAddr,
     state: Arc<StateCache>,
@@ -90,13 +104,15 @@ pub async fn serve(
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> anyhow::Result<()> {
     let listener = TcpListener::bind(addr).await?;
-    serve_on(listener, state, dispatcher, shutdown).await
+    let metrics = GrpcMetrics::default();
+    serve_on(listener, state, dispatcher, metrics, shutdown).await
 }
 
 /// A running server on its own tokio runtime and OS thread. Shuts the server
 /// down (and joins its thread) on [`ServerHandle::shutdown`] or when dropped.
 pub struct ServerHandle {
     local_addr: SocketAddr,
+    metrics: MetricsEndpoint,
     state: Arc<StateCache>,
     dispatcher: Arc<Dispatcher>,
     shutdown_tx: Option<oneshot::Sender<()>>,
@@ -111,15 +127,26 @@ impl ServerHandle {
     /// Binding happens on the new thread rather than via `block_on` here, so
     /// this is safe to call from inside an existing tokio runtime (e.g. from
     /// an async test) as well as from plain synchronous code.
-    pub fn spawn(config: ServerConfig, sink: Arc<dyn CommandSink>) -> anyhow::Result<Self> {
+    ///
+    /// `adapter` is served as metrics along with the server's own. Not being able
+    /// to is no error: see [`ServerHandle::metrics`].
+    pub fn spawn(
+        config: ServerConfig,
+        sink: Arc<dyn CommandSink>,
+        adapter: AdapterMetrics,
+    ) -> anyhow::Result<Self> {
         let state = Arc::new(StateCache::new());
         let dispatcher = Arc::new(Dispatcher::new(sink, config.command_timeout));
 
-        let (ready_tx, ready_rx) = std::sync::mpsc::channel::<anyhow::Result<SocketAddr>>();
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
         let (shutdown_tx, shutdown_rx) = oneshot::channel();
         let serve_state = state.clone();
         let serve_dispatcher = dispatcher.clone();
-        let addr = config.addr;
+        let grpc_metrics = GrpcMetrics::default();
+        let registry = adapter.into_registry(state.clone(), &dispatcher, &grpc_metrics);
+        let ServerConfig {
+            addr, metrics_addr, ..
+        } = config;
         let thread = std::thread::Builder::new()
             .name("minerva-server".to_string())
             .spawn(move || {
@@ -129,7 +156,7 @@ impl ServerHandle {
                 {
                     Ok(runtime) => runtime,
                     Err(err) => {
-                        let _ = ready_tx.send(Err(err.into()));
+                        let _ = ready_tx.send(Err(anyhow::Error::from(err)));
                         return;
                     }
                 };
@@ -139,7 +166,16 @@ impl ServerHandle {
                         .and_then(|listener| Ok((listener.local_addr()?, listener)))
                     {
                         Ok((local_addr, listener)) => {
-                            if ready_tx.send(Ok(local_addr)).is_err() {
+                            // Runs until this runtime is dropped, so scrapes are
+                            // still answered while connections drain.
+                            let metrics = match metrics::bind(metrics_addr).await {
+                                Ok((listener, local_addr)) => {
+                                    tokio::spawn(metrics::serve(listener, registry, Limits::default()));
+                                    MetricsEndpoint::Listening(local_addr)
+                                }
+                                Err(reason) => MetricsEndpoint::Failed(reason),
+                            };
+                            if ready_tx.send(Ok((local_addr, metrics))).is_err() {
                                 return; // caller gave up waiting
                             }
                             listener
@@ -169,7 +205,7 @@ impl ServerHandle {
                     };
 
                     tokio::select! {
-                        result = serve_on(listener, serve_state, serve_dispatcher, graceful) => {
+                        result = serve_on(listener, serve_state, serve_dispatcher, grpc_metrics, graceful) => {
                             if let Err(err) = result {
                                 tracing::error!(%err, "minerva-server: server task failed");
                             }
@@ -184,13 +220,14 @@ impl ServerHandle {
                 });
             })?;
 
-        let local_addr = match ready_rx.recv() {
+        let (local_addr, metrics) = match ready_rx.recv() {
             Ok(result) => result?,
             Err(_) => anyhow::bail!("minerva-server: server thread exited before it was ready"),
         };
 
         Ok(Self {
             local_addr,
+            metrics,
             state,
             dispatcher,
             shutdown_tx: Some(shutdown_tx),
@@ -200,6 +237,12 @@ impl ServerHandle {
 
     pub fn local_addr(&self) -> SocketAddr {
         self.local_addr
+    }
+
+    /// Where metrics are served, or why they are not. Left to the adapter to log,
+    /// because only that knows where its operator looks.
+    pub fn metrics(&self) -> &MetricsEndpoint {
+        &self.metrics
     }
 
     pub fn state(&self) -> &Arc<StateCache> {

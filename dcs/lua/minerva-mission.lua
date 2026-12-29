@@ -150,6 +150,7 @@ local ok, failure = pcall(function()
             day = date.Day,
             abs_time = timer.getAbsTime(),
             listen_address = config.listen_address,
+            metrics_address = config.metrics_address,
             airbases = read_all(world.getAirbases(), read_airbase),
             units = units,
         })

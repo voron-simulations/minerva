@@ -22,6 +22,7 @@ dcs/              minerva-dcs: Lua scripts + native Lua module
 - **`server/`** is engine-agnostic. It holds the committed generated code (`src/gen`),
   the `StateCache` an adapter feeds, the `CommandSink` trait an adapter implements, and the
   `Dispatcher` that tracks in-flight commands until the engine acknowledges them.
+  It also records and serves the [metrics](metrics.md) of all adapters.
   Because the bindings are generated from `../proto`, a proto change and the regenerated
   code land in the same commit; CI fails if they drift.
 - **`arma3/`** is the Arma 3 adapter: a Rust extension loaded by the game plus the SQF
@@ -46,6 +47,8 @@ depends on the extension's C ABI.
    one, its map projection), and report the engine's acknowledgement with
    `Dispatcher::complete`. Start the server with `ServerHandle::spawn` when the engine
    hosts the plugin in a foreign process, or `serve` when a Tokio runtime already exists.
+   `spawn` takes the adapter's name for the metrics, along with any metrics of its own, and tells
+   whether they could be served, which the adapter has to log. `serve` has no metrics endpoint.
 3. Document what the adapter reports for fields the contract leaves open in its own file
    under `docs/`, and add a short `AGENTS.md` in the crate directory.
 4. The `ci.yml` Rust jobs already run with `--workspace`, so formatting, clippy, tests,

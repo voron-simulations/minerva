@@ -8,6 +8,7 @@ class CfgFunctions {
             PATHTO_FNC(call);
             PATHTO_FNC(pushGroup);
             PATHTO_FNC(pushLocations);
+            PATHTO_FNC(reportHealth);
             PATHTO_FNC(vehicleOwner);
             PATHTO_FNC(hasLivingMember);
             PATHTO_FNC(schedulePush);

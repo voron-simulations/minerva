@@ -3,9 +3,14 @@
 //! it would race every other test's `start` call.
 
 use arma_rs::testing::Extension;
-use minerva::init;
 
 const ENV: &str = "MINERVA_LISTEN_ADDR";
+
+/// The extension with metrics on any free port: tests run side by side, and the
+/// default one may be in use.
+fn extension() -> arma_rs::Extension {
+    minerva::extension(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+}
 
 fn quoted(addr: &str) -> Vec<String> {
     vec![format!("\"{addr}\"")]
@@ -26,7 +31,7 @@ fn start_with_env(env: Option<&str>, sqf_addr: &str) -> (String, i32) {
             None => std::env::remove_var(ENV),
         }
     }
-    let extension: Extension = init().testing();
+    let extension: Extension = extension().testing();
     let (result, code) = extension.call("start", Some(quoted(sqf_addr)));
     let (_, stop_code) = extension.call("stop", None);
     assert_eq!(stop_code, 0);

@@ -14,6 +14,8 @@ what's specific to the Arma 3 adapter (`arma3/`) -- a client should not assume a
   unset; a non-empty but unparsable value makes `start` fail rather than fall back to SQF's
   address. `start` returns the address actually bound, so `:0` reports the real port, and the
   addon logs `[minerva] gRPC listening on <addr>` once it has started (see Logging).
+- `MINERVA_METRICS_ADDR` in the same environment changes the address
+  [metrics](metrics.md) are served on, by default `127.0.0.1:9464`.
 - `MINERVA_DIAGNOSTICS=1` in the same environment turns on the AI diagnostics log (see below).
   Unset, empty and `0` mean off. Any other value is logged as a failed `diagnostics` call and
   leaves it off. It is read once per mission start.
@@ -73,6 +75,7 @@ logged by their Minerva id only, never by name, because a player can give a grou
 | Line | When |
 | --- | --- |
 | `[minerva] gRPC listening on <addr>` | Once, after `start` succeeded. |
+| `[minerva] metrics on http://<addr>/metrics` | At every mission start, after the line above. If metrics are not served, or not on the configured address, there is a failed `metrics` call with the reason instead; nothing else is affected. |
 | `[minerva] init: world <worldName>, size <worldSize>, sided groups: <n>` | Once, at `postInit` after `sim:info`. Groups spawned later aren't counted, so a low `<n>` here is not an error. |
 | `[minerva] locations: <n> published, <a> of them airfields` | Once, at `postInit`. `0` is normal for a map without named places, such as VR. |
 | `[minerva] push cycle: <n> groups (of <total> total)` | When a push cycle's group count differs from the last one logged, and always for the first cycle. `<n>` is the west/east/independent/civilian groups, including any without a living member, which are not published; `<total>` is every group, including logic groups (modules, headless clients). `0` means nothing is pushed. |

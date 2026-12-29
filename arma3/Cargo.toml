@@ -20,6 +20,7 @@ name = "minerva"
 anyhow = { workspace = true }
 arma-rs = { workspace = true }
 minerva-server = { workspace = true }
+prometheus-client = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]

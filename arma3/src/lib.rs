@@ -7,15 +7,18 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use arma_rs::{Context, ContextState, DirectReturn, Extension, Group, Value, arma};
+use minerva_server::metrics::resolve_metrics_addr;
 use minerva_server::{
-    CommandId, CommandOutcome, CommandSink, GroupId, ServerConfig, ServerHandle, SimulationInfo,
-    UnitId, WorldBounds, proto,
+    AdapterMetrics, CommandId, CommandOutcome, CommandSink, DEFAULT_METRICS_ADDR, GroupId,
+    MetricsEndpoint, ServerConfig, ServerHandle, SimulationInfo, UnitId, WorldBounds, proto,
 };
 
 mod convert;
 mod followers;
+mod metrics;
 mod sink;
 
+use metrics::{ArmaMetrics, Call, Health, PushTurns};
 use sink::ArmaCommandSink;
 
 /// A dedicated server has no mission hook to set `GVAR(listenAddress)` before
@@ -32,6 +35,14 @@ fn resolve_listen_addr(sqf_arg: &str, env_override: Option<&str>) -> String {
         _ => sqf_arg.to_string(),
     }
 }
+
+/// Overrides [`DEFAULT_METRICS_ADDR`]. From the environment for the same reason.
+const METRICS_ADDR_ENV: &str = "MINERVA_METRICS_ADDR";
+
+/// `SimulationInfo.engine`, and the adapter's name in metrics. Set here rather than
+/// passed from SQF: this crate is the Arma 3 adapter, so it is the authority on
+/// which engine it is.
+const ENGINE: &str = "arma3";
 
 /// Turns on the addon's AI diagnostics log. From the environment for the same
 /// reason as [`LISTEN_ADDR_ENV`].
@@ -61,12 +72,20 @@ fn parse_diagnostics(value: Option<&str>) -> Result<bool, String> {
 /// Cloning just clones the inner `Arc`s, so a clone obtained from a
 /// `Context` borrow can outlive that borrow (needed in [`cmd_start`], which
 /// must move its `Context` into the [`ArmaCommandSink`] it stores).
-#[derive(Default, Clone)]
+#[derive(Clone)]
 struct AppState {
-    server: Arc<Mutex<Option<ServerHandle>>>,
+    server: Arc<Mutex<Option<Running>>>,
+    metrics: ArmaMetrics,
+    default_metrics_addr: SocketAddr,
 }
 
-fn lock(mutex: &Mutex<Option<ServerHandle>>) -> MutexGuard<'_, Option<ServerHandle>> {
+struct Running {
+    handle: ServerHandle,
+    /// What was wrong with [`METRICS_ADDR_ENV`], if anything.
+    metrics_problem: Option<String>,
+}
+
+fn lock(mutex: &Mutex<Option<Running>>) -> MutexGuard<'_, Option<Running>> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -86,39 +105,116 @@ fn with_server<T>(
     let app = app_state(ctx)?;
     let guard = lock(&app.server);
     match guard.as_ref() {
-        Some(handle) => f(handle),
+        Some(running) => f(&running.handle),
         None => Err("minerva: not started".to_string()),
     }
 }
 
 #[arma]
 pub fn init() -> Extension {
+    extension(DEFAULT_METRICS_ADDR)
+}
+
+/// The extension, serving metrics on `default_metrics_addr` unless the environment
+/// says otherwise. Apart from [`init`] for the tests, which run side by side and
+/// cannot share one port.
+pub fn extension(default_metrics_addr: SocketAddr) -> Extension {
+    let metrics = ArmaMetrics::default();
+
+    // Wraps a handler so that its calls are recorded. A macro because it has to
+    // hand `arma-rs` a closure with the very arguments the handler takes.
+    macro_rules! observed {
+        ($call:ident, $handler:ident($($arg:ident),*)) => {{
+            let metrics = metrics.clone();
+            move |$($arg),*| metrics.observe(Call::$call, || $handler($($arg),*))
+        }};
+    }
+
     Extension::build()
         .version(env!("CARGO_PKG_VERSION").to_string())
-        .state(AppState::default())
-        .command("start", cmd_start)
-        .command("stop", cmd_stop)
-        .command("reset", cmd_reset)
-        .command("diagnostics", cmd_diagnostics)
+        .state(AppState {
+            server: Arc::default(),
+            metrics: metrics.clone(),
+            default_metrics_addr,
+        })
+        .command("start", observed!(Start, cmd_start(ctx, sqf_addr)))
+        .command("stop", observed!(Stop, cmd_stop(ctx)))
+        .command("reset", observed!(Reset, cmd_reset(ctx)))
+        .command("diagnostics", observed!(Diagnostics, cmd_diagnostics()))
+        .command("metrics", observed!(Metrics, cmd_metrics(ctx)))
         .group(
             "sim",
             Group::new()
-                .command("info", cmd_sim_info)
-                .command("state", cmd_sim_state)
-                .command("locations", cmd_sim_locations),
+                .command(
+                    "info",
+                    observed!(
+                        SimInfo,
+                        cmd_sim_info(ctx, world_name, world_size, factions, start_date)
+                    ),
+                )
+                .command(
+                    "state",
+                    observed!(
+                        SimState,
+                        cmd_sim_state(ctx, date, time_acceleration, overcast, wind)
+                    ),
+                )
+                .command(
+                    "locations",
+                    observed!(SimLocations, cmd_sim_locations(ctx, locations)),
+                )
+                .command(
+                    "health",
+                    observed!(
+                        SimHealth,
+                        cmd_sim_health(ctx, fps, mission_seconds, counts, turns)
+                    ),
+                ),
         )
         .group(
             "followers",
-            Group::new().command("step", cmd_followers_step),
+            Group::new().command(
+                "step",
+                observed!(
+                    FollowersStep,
+                    cmd_followers_step(ctx, elapsed, is_route_done, leader, followers)
+                ),
+            ),
         )
         .group(
             "group",
             Group::new()
-                .command("upsert", cmd_group_upsert)
-                .command("remove", cmd_group_remove),
+                .command(
+                    "upsert",
+                    observed!(
+                        GroupUpsert,
+                        cmd_group_upsert(
+                            ctx,
+                            id,
+                            side,
+                            name,
+                            player_controlled,
+                            readiness,
+                            is_supporting,
+                            current_waypoint,
+                            waypoints,
+                            units
+                        )
+                    ),
+                )
+                .command("remove", observed!(GroupRemove, cmd_group_remove(ctx, id))),
         )
-        .group("unit", Group::new().command("remove", cmd_unit_remove))
-        .group("command", Group::new().command("ack", cmd_command_ack))
+        .group(
+            "unit",
+            Group::new().command("remove", observed!(UnitRemove, cmd_unit_remove(ctx, id))),
+        )
+        .group(
+            "command",
+            Group::new().command(
+                "ack",
+                observed!(CommandAck, cmd_command_ack(ctx, command_id, ok, reason)),
+            ),
+        )
         .finish()
 }
 
@@ -134,8 +230,8 @@ fn cmd_start(ctx: Context, sqf_addr: String) -> Result<String, String> {
     // server.
     let app = app_state(&ctx)?;
     let mut guard = lock(&app.server);
-    if let Some(handle) = guard.as_ref() {
-        return Ok(handle.local_addr().to_string());
+    if let Some(running) = guard.as_ref() {
+        return Ok(running.handle.local_addr().to_string());
     }
 
     let env_override = env_value(LISTEN_ADDR_ENV)?;
@@ -143,27 +239,42 @@ fn cmd_start(ctx: Context, sqf_addr: String) -> Result<String, String> {
     let socket_addr: SocketAddr = addr
         .parse()
         .map_err(|err| format!("invalid address {addr:?}: {err}"))?;
+    let (metrics_addr, metrics_problem) = match env_value(METRICS_ADDR_ENV) {
+        Ok(value) => resolve_metrics_addr(value.as_deref(), app.default_metrics_addr),
+        Err(problem) => {
+            let default = app.default_metrics_addr;
+            (default, Some(format!("{problem}, using {default} instead")))
+        }
+    };
+    let mut adapter = AdapterMetrics::new(ENGINE, env!("CARGO_PKG_VERSION"));
+    app.metrics.register(&mut adapter.registry);
     let sink: Arc<dyn CommandSink> = Arc::new(ArmaCommandSink::new(ctx));
     let config = ServerConfig {
         addr: socket_addr,
+        metrics_addr,
         ..ServerConfig::default()
     };
-    let handle = ServerHandle::spawn(config, sink).map_err(|err| err.to_string())?;
+    let handle = ServerHandle::spawn(config, sink, adapter).map_err(|err| err.to_string())?;
     let bound = handle.local_addr().to_string();
-    *guard = Some(handle);
+    *guard = Some(Running {
+        handle,
+        metrics_problem,
+    });
     Ok(bound)
 }
 
 fn cmd_stop(ctx: Context) -> Result<bool, String> {
     let app = app_state(&ctx)?;
+    app.metrics.forget_health();
     Ok(lock(&app.server).take().is_some())
 }
 
 fn cmd_reset(ctx: Context) -> Result<bool, String> {
     let app = app_state(&ctx)?;
+    app.metrics.forget_health();
     let guard = lock(&app.server);
     match guard.as_ref() {
-        Some(handle) => {
+        Some(Running { handle, .. }) => {
             handle.state().clear();
             handle.dispatcher().cancel_all();
             Ok(true)
@@ -177,15 +288,62 @@ fn cmd_diagnostics() -> Result<bool, String> {
     parse_diagnostics(env_value(DIAGNOSTICS_ENV)?.as_deref())
 }
 
+/// Asked by the addon after `start`, because the extension has no log of its own:
+/// the address metrics are served on, or an error if they are not or if that is
+/// not the address that was configured. Not part of `start`'s result, since none
+/// of this keeps the server from running.
+fn cmd_metrics(ctx: Context) -> Result<String, String> {
+    let app = app_state(&ctx)?;
+    let guard = lock(&app.server);
+    let running = guard.as_ref().ok_or("minerva: not started")?;
+    match (running.handle.metrics(), &running.metrics_problem) {
+        (MetricsEndpoint::Listening(addr), None) => Ok(addr.to_string()),
+        (MetricsEndpoint::Listening(_), Some(problem)) => Err(problem.clone()),
+        (MetricsEndpoint::Failed(reason), None) => Err(reason.clone()),
+        (MetricsEndpoint::Failed(reason), Some(problem)) => Err(format!("{problem}; {reason}")),
+    }
+}
+
+/// Sent by `fnc_reportHealth.sqf` every few seconds: `[diag_fps, diag_fpsMin]`,
+/// mission time, `[players, AI units, watched groups]`, and the turns since the
+/// last call as `[pushed, skipped]`.
+fn cmd_sim_health(
+    ctx: Context,
+    fps: [f64; 2],
+    mission_seconds: f64,
+    counts: [u32; 3],
+    turns: [u32; 2],
+) -> Result<(), String> {
+    let [fps, fps_min] = fps;
+    let [players, ai_units, watched_groups] = counts;
+    let [pushed, skipped] = turns;
+    let health = Health {
+        fps,
+        fps_min,
+        mission_seconds,
+        players,
+        ai_units,
+        watched_groups,
+    };
+    let turns = PushTurns { pushed, skipped };
+    app_state(&ctx)?.metrics.report(health, turns);
+    Ok(())
+}
+
 /// Asked by `fnc_updateRouteWatches.sqf` for each group on a route; see
 /// [`followers::step_group`].
 fn cmd_followers_step(
+    ctx: Context,
     elapsed: f64,
     is_route_done: bool,
     leader: followers::Point,
     followers: Vec<(followers::Point, Value)>,
 ) -> Result<DirectReturn, String> {
-    let (is_over, answers) = followers::step_group(elapsed, is_route_done, leader, followers)?;
+    let metrics = app_state(&ctx)?.metrics;
+    let (is_over, answers) =
+        followers::step_group(elapsed, is_route_done, leader, followers, |action| {
+            metrics.follower(action);
+        })?;
     Ok(Value::direct(Value::Array(vec![
         Value::Boolean(is_over),
         answers,
@@ -212,9 +370,7 @@ fn cmd_sim_info(
     with_server(&ctx, |handle| {
         handle.state().set_simulation_info(SimulationInfo {
             world_name,
-            // Set here rather than passed from SQF: this crate is the Arma 3
-            // adapter, so it is the authority on which engine it is.
-            engine: "arma3".to_string(),
+            engine: ENGINE.to_string(),
             world_bounds,
             // Arma's config has a rough latitude and longitude for a map, but
             // no projection that its grid follows.

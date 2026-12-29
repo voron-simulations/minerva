@@ -5,6 +5,7 @@ use tokio_stream::wrappers::ReceiverStream;
 use tonic::{Request, Response, Status};
 
 use crate::ids::GroupId;
+use crate::metrics::{Disconnect, GrpcMetrics, Stream, StreamMessage, Subscriber};
 use crate::proto;
 use crate::services::{ResponseStream, parse_side};
 use crate::state::{GroupEvent, StateCache};
@@ -15,11 +16,12 @@ const SUBSCRIBER_CHANNEL_CAPACITY: usize = 16;
 
 pub struct GroupServiceImpl {
     state: Arc<StateCache>,
+    metrics: GrpcMetrics,
 }
 
 impl GroupServiceImpl {
-    pub fn new(state: Arc<StateCache>) -> Self {
-        Self { state }
+    pub(crate) fn new(state: Arc<StateCache>, metrics: GrpcMetrics) -> Self {
+        Self { state, metrics }
     }
 }
 
@@ -58,24 +60,25 @@ impl proto::group_service_server::GroupService for GroupServiceImpl {
         let (snapshot, snapshot_sequence, updates) = self.state.subscribe_group_updates(side);
 
         let (tx, rx) = mpsc::channel(SUBSCRIBER_CHANNEL_CAPACITY);
-        tokio::spawn(forward_group_updates(
-            snapshot,
-            snapshot_sequence,
-            side,
-            updates,
-            tx,
-        ));
+        let subscriber = self.metrics.subscribed(Stream::Group);
+        tokio::spawn(async move {
+            let reason =
+                forward_group_updates(&subscriber, snapshot, snapshot_sequence, side, updates, tx)
+                    .await;
+            subscriber.disconnected(reason);
+        });
         Ok(Response::new(Box::pin(ReceiverStream::new(rx))))
     }
 }
 
 async fn forward_group_updates(
+    subscriber: &Subscriber,
     snapshot: Vec<proto::Group>,
     snapshot_sequence: u64,
     side: Option<proto::Side>,
     mut updates: broadcast::Receiver<GroupEvent>,
     tx: mpsc::Sender<Result<proto::SubscribeGroupUpdatesResponse, Status>>,
-) {
+) -> Disconnect {
     use proto::subscribe_group_updates_response::Event;
 
     for group in snapshot {
@@ -83,8 +86,9 @@ async fn forward_group_updates(
             event: Some(Event::Upserted(group)),
         };
         if tx.send(Ok(response)).await.is_err() {
-            return;
+            return Disconnect::ClientGone;
         }
+        subscriber.sent(StreamMessage::GroupSnapshot);
     }
 
     loop {
@@ -93,7 +97,7 @@ async fn forward_group_updates(
         // update happened to occur, since `updates.recv()` alone won't
         // notice a client that's gone away during an idle period.
         tokio::select! {
-            () = tx.closed() => return,
+            () = tx.closed() => return Disconnect::ClientGone,
             update = updates.recv() => match update {
                 Ok(event) => {
                     // Already reflected in (or older than) the snapshot
@@ -108,27 +112,33 @@ async fn forward_group_updates(
                     // A removal can't carry a side (the group's already
                     // gone), so it's forwarded unconditionally: a
                     // subscriber that never had this id just no-ops on it.
-                    let matches_side = match &update.event {
-                        Some(Event::Upserted(group)) => {
-                            side.is_none_or(|side| proto::Side::try_from(group.side) == Ok(side))
-                        }
-                        Some(Event::RemovedId(_)) | None => true,
+                    let (matches_side, kind) = match &update.event {
+                        Some(Event::Upserted(group)) => (
+                            side.is_none_or(|side| proto::Side::try_from(group.side) == Ok(side)),
+                            StreamMessage::GroupUpserted,
+                        ),
+                        Some(Event::RemovedId(_)) | None => (true, StreamMessage::GroupRemoved),
                     };
-                    if matches_side && tx.send(Ok(update)).await.is_err() {
-                        return;
+                    if !matches_side {
+                        continue;
                     }
+                    if tx.send(Ok(update)).await.is_err() {
+                        return Disconnect::ClientGone;
+                    }
+                    subscriber.sent(kind);
                 }
                 // A slow subscriber can no longer be told what it missed
                 // (the buffer already dropped it), so it's aborted rather
                 // than silently resynced -- the contract's documented way
                 // for a client to recover is to resubscribe and rebuild.
-                Err(broadcast::error::RecvError::Lagged(_)) => {
+                Err(broadcast::error::RecvError::Lagged(missed)) => {
+                    subscriber.dropped(missed);
                     let _ = tx
                         .send(Err(Status::aborted("subscriber lagged; resubscribe")))
                         .await;
-                    return;
+                    return Disconnect::Lagged;
                 }
-                Err(broadcast::error::RecvError::Closed) => return,
+                Err(broadcast::error::RecvError::Closed) => return Disconnect::ServerStopped,
             },
         }
     }
@@ -137,6 +147,7 @@ async fn forward_group_updates(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::metrics::value_of;
 
     fn a_group(id: &str, side: proto::Side) -> proto::Group {
         proto::Group {
@@ -172,12 +183,24 @@ mod tests {
         }
 
         let (tx, mut rx) = mpsc::channel(1);
-        forward_group_updates(Vec::new(), 0, None, updates, tx).await;
+        let metrics = GrpcMetrics::default();
+        let subscriber = metrics.subscribed(Stream::Group);
+        let reason = forward_group_updates(&subscriber, Vec::new(), 0, None, updates, tx).await;
 
         let status = match rx.recv().await {
             Some(Err(status)) => status,
             other => panic!("expected an aborted response, got {other:?}"),
         };
         assert_eq!(status.code(), tonic::Code::Aborted);
+        assert_eq!(reason, Disconnect::Lagged);
+        let dropped = value_of(
+            "minerva_stream_messages_dropped_total{stream=\"group\"}",
+            |registry| metrics.register(registry),
+        );
+        // At least what does not fit into the buffer.
+        assert!(
+            dropped.is_some_and(|dropped| dropped >= 44.0),
+            "{dropped:?}"
+        );
     }
 }

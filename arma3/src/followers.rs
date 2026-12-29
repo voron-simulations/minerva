@@ -38,7 +38,7 @@ const KICK_METERS: f64 = 50.0;
 /// Which way a kick sends a vehicle, one for each kick in the same place: in a
 /// live run no vehicle that the first kick had left there got away by being
 /// sent the same way again, as if something stood in it.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Direction {
     Toward,
     /// Lets a vehicle with its nose against something reverse out.
@@ -52,7 +52,7 @@ pub enum Direction {
 impl Direction {
     /// The order they are tried in. A vehicle that all of them left in the same
     /// place is given up, so this is also how many kicks it gets.
-    const SEQUENCE: [Self; 5] = [Self::Toward, Self::Back, Self::Left, Self::Right, Self::Far];
+    pub const SEQUENCE: [Self; 5] = [Self::Toward, Self::Back, Self::Left, Self::Right, Self::Far];
 
     /// Which kick in a row this is, from 1.
     fn number(self) -> u32 {
@@ -86,8 +86,8 @@ impl Direction {
         }
     }
 
-    /// What the addon logs.
-    fn word(self) -> &'static str {
+    /// What the addon logs, and the label in metrics.
+    pub fn as_str(self) -> &'static str {
         match self {
             Self::Toward => "toward",
             Self::Back => "back",
@@ -113,7 +113,7 @@ impl Direction {
     /// `[word, bearing offset, distance]`
     fn to_value(self) -> Value {
         Value::Array(vec![
-            Value::String(self.word().to_string()),
+            Value::String(self.as_str().to_string()),
             Value::Number(self.bearing_offset_degrees()),
             Value::Number(self.distance_meters()),
         ])
@@ -275,6 +275,8 @@ impl Kick {
 /// memory the last step returned for it, or `[]` if there was none; see
 /// [`Follower::to_value`] for the form.
 ///
+/// `decided` is told every action, in the order of the followers.
+///
 /// Returns whether the group's watch is over, and `[action, number, moved
 /// meters, ways, memory]` for each follower in the same order. The ways are
 /// empty but for a kick, which goes the first that the terrain allows, see
@@ -287,6 +289,7 @@ pub fn step_group(
     is_route_done: bool,
     leader: Point,
     followers: Vec<(Point, Value)>,
+    mut decided: impl FnMut(Action),
 ) -> Result<(bool, Value), String> {
     let mut is_over = is_route_done;
     let mut answers = Vec::with_capacity(followers.len());
@@ -298,6 +301,7 @@ pub fn step_group(
         };
         let (next, action) = follower.step(elapsed, position, leader);
         is_over = is_over && next.is_settled(position, leader);
+        decided(action);
         answers.push(answer(action, next));
     }
     Ok((is_over, Value::Array(answers)))
@@ -633,7 +637,7 @@ mod tests {
             .filter_map(|&(_, action)| match action {
                 Action::Kick { direction } => Some((
                     direction.number(),
-                    direction.word(),
+                    direction.as_str(),
                     direction.bearing_offset_degrees(),
                     direction.distance_meters(),
                 )),
@@ -703,7 +707,7 @@ mod tests {
             .iter()
             .map(|&(position, follower)| (position, follower.to_value()))
             .collect();
-        match step_group(STEP, is_route_done, FAR_LEADER, followers) {
+        match step_group(STEP, is_route_done, FAR_LEADER, followers, |_| {}) {
             Ok((is_over, _)) => is_over,
             Err(err) => panic!("{err}"),
         }
@@ -782,7 +786,7 @@ mod tests {
             Value::Array(vec![word("kicked"), numbered(6.0)]),
         ] {
             let text = memory.to_string();
-            let result = step_group(STEP, false, FAR_LEADER, vec![(START, memory)]);
+            let result = step_group(STEP, false, FAR_LEADER, vec![(START, memory)], |_| {});
             assert!(result.is_err(), "{text}");
         }
     }
