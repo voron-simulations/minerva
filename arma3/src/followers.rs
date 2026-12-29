@@ -31,8 +31,94 @@ const KICK_SECONDS: f64 = 20.0;
 /// Shortest time between two kicks of one vehicle.
 const KICK_INTERVAL_SECONDS: f64 = 60.0;
 
-/// Kicks in the same place after which a vehicle is left alone.
-const MAX_KICKS: u32 = 5;
+/// How far a kick sends a vehicle. Orders over 42 to 56 m were seen to get
+/// vehicles going, and it is more than [`UNDER_WAY_METERS`].
+const KICK_METERS: f64 = 50.0;
+
+/// Which way a kick sends a vehicle, one for each kick in the same place: in a
+/// live run no vehicle that the first kick had left there got away by being
+/// sent the same way again, as if something stood in it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Direction {
+    Toward,
+    /// Lets a vehicle with its nose against something reverse out.
+    Back,
+    Left,
+    Right,
+    /// Towards the leader once more, but past what is in between.
+    Far,
+}
+
+impl Direction {
+    /// The order they are tried in. A vehicle that all of them left in the same
+    /// place is given up, so this is also how many kicks it gets.
+    const SEQUENCE: [Self; 5] = [Self::Toward, Self::Back, Self::Left, Self::Right, Self::Far];
+
+    /// Which kick in a row this is, from 1.
+    fn number(self) -> u32 {
+        self as u32 + 1
+    }
+
+    fn from_number(number: f64) -> Option<Self> {
+        Self::SEQUENCE
+            .into_iter()
+            .find(|direction| f64::from(direction.number()) == number)
+    }
+
+    fn next(self) -> Option<Self> {
+        Self::from_number(f64::from(self.number() + 1))
+    }
+
+    /// To add to the compass bearing of the leader, so clockwise.
+    fn bearing_offset_degrees(self) -> f64 {
+        match self {
+            Self::Toward | Self::Far => 0.0,
+            Self::Back => 180.0,
+            Self::Left => -90.0,
+            Self::Right => 90.0,
+        }
+    }
+
+    fn distance_meters(self) -> f64 {
+        match self {
+            Self::Far => 2.0 * KICK_METERS,
+            _ => KICK_METERS,
+        }
+    }
+
+    /// What the addon logs.
+    fn word(self) -> &'static str {
+        match self {
+            Self::Toward => "toward",
+            Self::Back => "back",
+            Self::Left => "left",
+            Self::Right => "right",
+            Self::Far => "far",
+        }
+    }
+
+    /// The ways to try for this kick, because only the addon knows where there
+    /// is water: this one, then those of the kicks after it that also lead away
+    /// from the leader. If none will do, the addon sends the vehicle to the
+    /// leader's own position, as it does at once for a kick towards the leader.
+    fn candidates(self) -> impl Iterator<Item = Self> {
+        let is_away = |direction: &Self| direction.bearing_offset_degrees() != 0.0;
+        let others = Self::SEQUENCE
+            .into_iter()
+            .skip(self.number() as usize)
+            .filter(move |other| is_away(&self) && is_away(other));
+        std::iter::once(self).chain(others)
+    }
+
+    /// `[word, bearing offset, distance]`
+    fn to_value(self) -> Value {
+        Value::Array(vec![
+            Value::String(self.word().to_string()),
+            Value::Number(self.bearing_offset_degrees()),
+            Value::Number(self.distance_meters()),
+        ])
+    }
+}
 
 /// The latest kick a vehicle got.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -40,8 +126,9 @@ pub struct Kick {
     /// Where the vehicle was then.
     from: Point,
     seconds_ago: f64,
-    /// Which one in a row it was without the vehicle getting away from there.
-    number: u32,
+    /// Also tells which one in a row it was without the vehicle getting away
+    /// from there.
+    direction: Direction,
 }
 
 /// Where a vehicle is in the cycle of being watched and kicked.
@@ -64,7 +151,7 @@ pub enum Follower {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Action {
     None,
-    Kick { number: u32 },
+    Kick { direction: Direction },
     HandBack { number: u32, moved_meters: f64 },
     GiveUp { number: u32, moved_meters: f64 },
 }
@@ -122,7 +209,7 @@ impl Follower {
                     still_seconds: 0.0,
                     last_kick: Some(kick),
                 };
-                let number = kick.number;
+                let number = kick.direction.number();
                 (
                     watching,
                     Action::HandBack {
@@ -140,26 +227,28 @@ impl Follower {
         // it moving: one that drives back to the same place each time would
         // otherwise be kicked for ever.
         let in_vain = last_kick
-            .map(|kick| (kick.number, distance(kick.from, position)))
+            .map(|kick| (kick.direction, distance(kick.from, position)))
             .filter(|&(_, moved_meters)| moved_meters < UNDER_WAY_METERS);
-        match in_vain {
-            Some((number, moved_meters)) if number >= MAX_KICKS => (
-                Self::GivenUp,
-                Action::GiveUp {
-                    number,
-                    moved_meters,
-                },
-            ),
-            _ => {
-                let number = in_vain.map_or(1, |(number, _)| number + 1);
-                let kick = Kick {
-                    from: position,
-                    seconds_ago: 0.0,
-                    number,
-                };
-                (Self::Kicked(kick), Action::Kick { number })
-            }
-        }
+        let direction = match in_vain {
+            None => Direction::Toward,
+            Some((last, moved_meters)) => match last.next() {
+                Some(next) => next,
+                None => {
+                    let number = last.number();
+                    let give_up = Action::GiveUp {
+                        number,
+                        moved_meters,
+                    };
+                    return (Self::GivenUp, give_up);
+                }
+            },
+        };
+        let kick = Kick {
+            from: position,
+            seconds_ago: 0.0,
+            direction,
+        };
+        (Self::Kicked(kick), Action::Kick { direction })
     }
 
     /// Whether this vehicle needs no more watching once the route is done.
@@ -187,7 +276,9 @@ impl Kick {
 /// [`Follower::to_value`] for the form.
 ///
 /// Returns whether the group's watch is over, and `[action, number, moved
-/// meters, memory]` for each follower in the same order. The watch outlives the
+/// meters, ways, memory]` for each follower in the same order. The ways are
+/// empty but for a kick, which goes the first that the terrain allows, see
+/// [`Direction::candidates`] and [`Direction::to_value`]. The watch outlives the
 /// route, because the leader completes it alone while its followers may be far
 /// behind: it ends when the route is done and each follower is near the leader
 /// or was given up.
@@ -213,22 +304,28 @@ pub fn step_group(
 }
 
 fn answer(action: Action, next: Follower) -> Value {
-    let (word, number, moved_meters) = match action {
-        Action::None => ("none", 0, 0.0),
-        Action::Kick { number } => ("kick", number, 0.0),
+    let (word, number, moved_meters, ways) = match action {
+        Action::None => ("none", 0, 0.0, Vec::new()),
+        Action::Kick { direction } => (
+            "kick",
+            direction.number(),
+            0.0,
+            direction.candidates().map(Direction::to_value).collect(),
+        ),
         Action::HandBack {
             number,
             moved_meters,
-        } => ("hand_back", number, moved_meters),
+        } => ("hand_back", number, moved_meters, Vec::new()),
         Action::GiveUp {
             number,
             moved_meters,
-        } => ("give_up", number, moved_meters),
+        } => ("give_up", number, moved_meters, Vec::new()),
     };
     Value::Array(vec![
         Value::String(word.to_string()),
         Value::Number(f64::from(number)),
         rounded(moved_meters),
+        Value::Array(ways),
         next.to_value(),
     ])
 }
@@ -285,7 +382,7 @@ impl Kick {
         Value::Array(vec![
             point_to_value(self.from),
             rounded(self.seconds_ago),
-            Value::Number(f64::from(self.number)),
+            Value::Number(f64::from(self.direction.number())),
         ])
     }
 
@@ -299,7 +396,7 @@ impl Kick {
         Some(Self {
             from: point_from_value(from)?,
             seconds_ago: *seconds_ago,
-            number: *number as u32,
+            direction: Direction::from_number(*number)?,
         })
     }
 }
@@ -377,7 +474,7 @@ mod tests {
             self.actions
                 .iter()
                 .filter_map(|&(at, action)| match action {
-                    Action::Kick { number } => Some((at, number)),
+                    Action::Kick { direction } => Some((at, direction.number())),
                     _ => None,
                 })
                 .collect()
@@ -390,7 +487,8 @@ mod tests {
         run.stay(40.0, START, FAR_LEADER);
         assert_eq!(run.actions, vec![]);
         run.stay(5.0, START, FAR_LEADER);
-        assert_eq!(run.actions, vec![(45.0, Action::Kick { number: 1 })]);
+        let direction = Direction::Toward;
+        assert_eq!(run.actions, vec![(45.0, Action::Kick { direction })]);
     }
 
     #[test]
@@ -526,6 +624,66 @@ mod tests {
     }
 
     #[test]
+    fn each_kick_in_the_same_place_goes_another_way() {
+        let mut run = Run::new();
+        run.stay(3600.0, START, FAR_LEADER);
+        let orders: Vec<_> = run
+            .actions
+            .iter()
+            .filter_map(|&(_, action)| match action {
+                Action::Kick { direction } => Some((
+                    direction.number(),
+                    direction.word(),
+                    direction.bearing_offset_degrees(),
+                    direction.distance_meters(),
+                )),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            orders,
+            vec![
+                (1, "toward", 0.0, 50.0),
+                (2, "back", 180.0, 50.0),
+                (3, "left", -90.0, 50.0),
+                (4, "right", 90.0, 50.0),
+                (5, "far", 0.0, 100.0),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_directions_start_over_where_a_kick_got_the_vehicle_somewhere() {
+        for direction in Direction::SEQUENCE {
+            let last_kick = Some(Kick {
+                from: START,
+                seconds_ago: 60.0,
+                direction,
+            });
+            let kicked = |position| match Follower::kick_or_give_up(position, last_kick).1 {
+                Action::Kick { direction } => Some(direction),
+                _ => None,
+            };
+            assert_eq!(kicked(east(20.0)), Some(Direction::Toward));
+            assert_eq!(kicked(east(19.9)), direction.next());
+        }
+    }
+
+    #[test]
+    fn only_a_kick_away_from_the_leader_can_go_another_way_instead() {
+        use Direction::*;
+        for (direction, candidates) in [
+            (Toward, vec![Toward]),
+            (Back, vec![Back, Left, Right]),
+            (Left, vec![Left, Right]),
+            (Right, vec![Right]),
+            (Far, vec![Far]),
+        ] {
+            assert_eq!(direction.candidates().collect::<Vec<_>>(), candidates);
+        }
+    }
+
+    #[test]
     fn a_vehicle_given_up_stays_so() {
         for (position, leader) in [
             (START, FAR_LEADER),
@@ -561,7 +719,7 @@ mod tests {
             Follower::Kicked(Kick {
                 from: FAR_LEADER,
                 seconds_ago: 0.0,
-                number: 1,
+                direction: Direction::Toward,
             }),
         );
         assert!(watch_is_over(true, &[]));
@@ -580,7 +738,7 @@ mod tests {
         let kick = Kick {
             from: (12345.6, 0.1),
             seconds_ago: 61.2,
-            number: 3,
+            direction: Direction::Left,
         };
         let watching = |last_kick| Follower::Watching {
             still_at: START,
@@ -603,6 +761,13 @@ mod tests {
         let number = Value::Number(1.0);
         let point = point_to_value(START);
         let kick = |from: &Value| Value::Array(vec![from.clone(), number.clone(), number.clone()]);
+        let numbered = |kick_number| {
+            Value::Array(vec![
+                point.clone(),
+                number.clone(),
+                Value::Number(kick_number),
+            ])
+        };
         for memory in [
             Value::Null,
             Value::Array(vec![number.clone()]),
@@ -612,6 +777,9 @@ mod tests {
             Value::Array(vec![word("kicked"), Value::Array(vec![point.clone()])]),
             Value::Array(vec![word("kicked"), kick(&Value::Null)]),
             Value::Array(vec![word("kicked"), kick(&Value::Array(vec![]))]),
+            Value::Array(vec![word("kicked"), numbered(0.0)]),
+            Value::Array(vec![word("kicked"), numbered(1.5)]),
+            Value::Array(vec![word("kicked"), numbered(6.0)]),
         ] {
             let text = memory.to_string();
             let result = step_group(STEP, false, FAR_LEADER, vec![(START, memory)]);

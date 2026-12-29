@@ -27,12 +27,6 @@
 #define SUPPORT_RETARGET 25
 #define SUPPORT_STANDOFF 15
 
-// How far in meters a follower that stands still is sent (fnc_kickFollower).
-// Orders over 42 to 56 m were seen to get vehicles going. More than the distance
-// at which src/followers.rs takes it for under way. When to do it is up to
-// that file.
-#define KICK_DISTANCE 50
-
 // Name of the waypoint a Stop leaves (fnc_executeCommand), by which
 // fnc_pushGroup tells it from a HOLD that someone ordered. A property of the
 // waypoint itself, so it cannot outlive it.

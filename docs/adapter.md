@@ -82,7 +82,7 @@ logged by their Minerva id only, never by name, because a player can give a grou
 | `[minerva] command: <kind> for <id>: failed, <reason>` | Every command the addon refused. Commands the server refuses itself (an unknown group or zone, an unsupported kind) never reach the addon and are not logged. |
 | `[minerva] support: <a> follows <b> (type: <support_type>)` | When a Support command is carried out. `<a>` and `<b>` are group ids. |
 | `[minerva] support: <a> stopped following <b>: a group is gone` | When a Support ends because either group has no living member. Not logged when another command ends it. |
-| `[minerva] follower: <action> t=<s> g=<group> veh=<vehicle> dlead=<m> kicks=<n> moved=<m>` | When a vehicle that stalled behind its leader is kicked, handed back or given up (see Commands). `<action>` is `kick`, `hand_back` or `give_up`, `t` the mission time in seconds, `g` and `veh` are ids, `dlead` the distance to the leader's vehicle in meters, `kicks` how many kicks in a row the vehicle got in that place, and `moved` how many meters it is from where it was last kicked (`0` for a kick). |
+| `[minerva] follower: <action> t=<s> g=<group> veh=<vehicle> dlead=<m> kicks=<n> moved=<m> dir=<way>` | When a vehicle that stalled behind its leader is kicked, handed back or given up (see Commands). `<action>` is `kick`, `hand_back` or `give_up`, `t` the mission time in seconds, `g` and `veh` are ids, `dlead` the distance to the leader's vehicle in meters, `kicks` how many kicks in a row the vehicle got in that place, and `moved` how many meters it is from where it was last kicked (`0` for a kick). `dir` is which way the kick sent it, or for the other two actions the latest kick did: `toward`, `back`, `left`, `right` or `far`, or `leader` if it was to the leader's position for want of a usable point. |
 | `[minerva] diag: ...` | Only with `MINERVA_DIAGNOSTICS=1`, see AI diagnostics. |
 | `[minerva] call '<function>' failed: errcode <e> (<name>), retcode <r>, result: <text>, args: <args>` | Every failed extension call, the cause behind the failure count above. `<args>` is the call's arguments as SQF serialized them (`str`), cut off at 400 characters, with the group name in a `group:upsert` replaced by `<redacted>`. Not throttled: a call that always fails logs once per attempt, i.e. up to once per group per second for `group:upsert`. |
 
@@ -204,15 +204,25 @@ Arma's AI does on contact; the points on `Stop` and `Move` below have what was s
   `CommandTarget` is placed as an exact ASL altitude (`addWaypoint` with a radius of -1).
 - **Followers that stall are kicked: an experiment.** In groups of several vehicles, followers were
   seen to stop within a minute of an order and stay hundreds of meters behind their leader. The cause
-  is not known, and neither is whether this helps: it has not been tried in the game. After a `Move`,
+  is not known. In the one live run so far, the first kick in a place got the vehicle more than 20 m away
+  in 17 of 22 cases. After a `Move`,
   `SearchAndDestroy`, `Patrol` or `DefendZone` the addon checks the group's vehicles every 5 s. One
   that has moved less than 5 m in 45 s, all that time more than 75 m from the leader's vehicle, gets an
-  order of its own (`doMove`) to a point 50 m towards the leader, or to where the leader is if that
-  point is on water (on land, for a ship). Once it is 20 m from where it was, or after 20 s, it is told to follow the leader
-  again (`doFollow`).
+  order of its own (`doMove`) to a point 50 m towards the leader. Once it is 20 m from where it was, or
+  after 20 s, it is told to follow the leader again (`doFollow`).
   - A vehicle is kicked at most once every 60 s. If it stalls again within 20 m of where it was last
     kicked, that counts as another kick in a row, and after five it is left alone until the group's next route
-    command. With no usable point, nothing is done until there is one.
+    command. If it stalls farther away than that, the count starts over.
+  - Each kick in a row goes another way: the first 50 m towards the leader, the second 50 m
+    directly away from the leader, the third and fourth 50 m to the left and to the right as seen looking
+    towards the leader, and the fifth 100 m towards the leader. In that live run all kicks went
+    50 m towards the leader, and the second to fifth in a place got the vehicle away in none of 8 cases. The two
+    vehicles that were given up moved 0 to 8 m per kick, as if something blocked the way.
+    The new directions have not been tried in the game.
+  - A point on water (on land, for a ship) is not usable. The second to fourth kick then take the next of
+    their three points that is, so a later kick can go the same way again. If there is none, and for the
+    first and fifth kick at once, the vehicle is sent to where the leader is. If that is not usable
+    either, nothing is done until something is.
   - It covers land vehicles and ships that the group crews, with a living driver, and able to move.
     It leaves out the leader's vehicle, aircraft, men on foot, vehicles that a player drives or
     commands, groups that a player leads, and vehicles whose AI another machine runs.

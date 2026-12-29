@@ -435,6 +435,9 @@ fn followers_step(
     extension.call("followers:step", Some(args.to_vec()))
 }
 
+/// `[action, number, moved meters, ways, memory]`
+type Answer = (String, u32, f64, Value, Value);
+
 /// Plays the addon's part: feeds the memory in each answer into the next call.
 /// The server is not started: this needs none.
 #[test]
@@ -446,11 +449,11 @@ fn followers_step_kicks_a_stalled_vehicle_and_hands_it_back() {
         let followers = format!("[[[1000.1,1000],{memory}]]");
         let (answer, code) = followers_step(&extension, "true", &followers);
         assert_eq!(code, 0, "{answer}");
-        let (is_over, mut answers): (bool, Vec<(String, u32, f64, Value)>) =
+        let (is_over, mut answers): (bool, Vec<Answer>) =
             expect(arma_rs::FromArma::from_arma(answer));
         assert!(!is_over);
         assert_eq!(answers.len(), 1);
-        let (action, number, _, next) = answers.remove(0);
+        let (action, number, _, _, next) = answers.remove(0);
         if action != "none" {
             actions.push((step, action, number));
         }
@@ -473,7 +476,12 @@ fn followers_step_answers_with_an_sqf_array() {
             "true",
             r#"[[[1000.1,1000],[]],[[1,2],["given_up"]],[[1025.1,1000],["kicked",[[1000.1,1000],5,2]]]]"#,
             // The first one is new, and has stood still for this step already.
-            r#"[false,[["none",0,0,["watching",[1000.1,1000],5,[]]],["none",0,0,["given_up"]],["hand_back",2,25,["watching",[1025.1,1000],0,[[1000.1,1000],10,2]]]]]"#,
+            r#"[false,[["none",0,0,[],["watching",[1000.1,1000],5,[]]],["none",0,0,[],["given_up"]],["hand_back",2,25,[],["watching",[1025.1,1000],0,[[1000.1,1000],10,2]]]]]"#,
+        ),
+        (
+            "false",
+            r#"[[[1000.1,1000],["watching",[1000.1,1000],40,[]]],[[1000.1,1000],["watching",[1000.1,1000],40,[[1000.1,1000],60,1]]]]"#,
+            r#"[false,[["kick",1,0,[["toward",0,50]],["kicked",[[1000.1,1000],0,1]]],["kick",2,0,[["back",180,50],["left",-90,50],["right",90,50]],["kicked",[[1000.1,1000],0,2]]]]]"#,
         ),
     ] {
         assert_eq!(
@@ -489,11 +497,24 @@ fn followers_step_answers_with_an_sqf_array() {
 #[test]
 fn followers_step_answer_fits_the_buffer_for_a_very_large_group() {
     let extension = init().testing();
-    let follower = r#"[[30000.1,30000.1],["watching",[30000.1,30000.1],10000.1,[[30000.1,30000.1],10000.1,5]]]"#;
-    let followers = format!("[{}]", vec![follower; 80].join(","));
-    let (answer, code) = followers_step(&extension, "false", &followers);
-    assert_eq!(code, 0);
-    assert!(answer.len() < 9000, "{}", answer.len());
+    for (action, follower) in [
+        // The kick with the most points to choose from.
+        (
+            "kick",
+            r#"[[30000.1,30000.1],["watching",[30000.1,30000.1],10000.1,[[30000.1,30000.1],10000.1,1]]]"#,
+        ),
+        // The longest memory to go with an action.
+        (
+            "hand_back",
+            r#"[[30000.1,30000.1],["kicked",[[20000.1,20000.1],10000.1,5]]]"#,
+        ),
+    ] {
+        let followers = format!("[{}]", vec![follower; 80].join(","));
+        let (answer, code) = followers_step(&extension, "false", &followers);
+        assert_eq!(code, 0);
+        assert_eq!(answer.matches(&quoted(action)).count(), 80, "{answer}");
+        assert!(answer.len() < 9000, "{action}: {}", answer.len());
+    }
 }
 
 #[test]

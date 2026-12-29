@@ -8,7 +8,8 @@
         _groupId  - STRING
         _group    - GROUP with a living member
         _memories - HASHMAP, vehicle netId -> [what the extension wants to be
-                    told about it next time, the unit the last kick went to]
+                    told about it next time, the unit the last kick went to,
+                    which way that kick sent it]
         _elapsed  - NUMBER, seconds since the last step
 */
 params ["_groupId", "_group", "_memories", "_elapsed"];
@@ -53,7 +54,7 @@ private _answer = ["followers:step", [
     (currentWaypoint _group) >= count waypoints _group,
     (getPosASL _leaderVehicle) select [0, 2],
     _followers apply {
-        private _memory = _memories getOrDefault [_x call BIS_fnc_netId, [[], objNull]];
+        private _memory = _memories getOrDefault [_x call BIS_fnc_netId, [[], objNull, ""]];
         [(getPosASL _x) select [0, 2], _memory select 0]
     }
 ]] call FUNC(call);
@@ -61,16 +62,17 @@ if (isNil "_answer") exitWith {};
 (parseSimpleArray _answer) params ["_isOver", "_steps"];
 
 {
-    _x params ["_action", "_number", "_moved", "_memory"];
+    _x params ["_action", "_number", "_moved", "_ways", "_memory"];
     private _vehicle = _followers select _forEachIndex;
     private _vehicleId = _vehicle call BIS_fnc_netId;
-    private _ordered = (_memories getOrDefault [_vehicleId, [[], objNull]]) select 1;
+    (_memories getOrDefault [_vehicleId, [[], objNull, ""]]) params ["", "_ordered", "_direction"];
 
     private _isDone = true;
     switch (_action) do {
         case "kick": {
             _ordered = _vehicle call _fnc_commander;
-            _isDone = [_vehicle, _ordered, _leaderVehicle] call FUNC(kickFollower);
+            _direction = [_vehicle, _ordered, _leaderVehicle, _ways] call FUNC(kickFollower);
+            _isDone = _direction isNotEqualTo "";
         };
         case "hand_back": {
             // A unit that reaches its doMove position returns to formation by
@@ -86,17 +88,18 @@ if (isNil "_answer") exitWith {};
     // A kick that could not be given is not remembered, so that the next step
     // tries again.
     if (_isDone) then {
-        _memories set [_vehicleId, [_memory, _ordered]];
+        _memories set [_vehicleId, [_memory, _ordered, _direction]];
         if (_action isNotEqualTo "none") then {
             diag_log format [
-                "[minerva] follower: %1 t=%2 g=%3 veh=%4 dlead=%5 kicks=%6 moved=%7",
+                "[minerva] follower: %1 t=%2 g=%3 veh=%4 dlead=%5 kicks=%6 moved=%7 dir=%8",
                 _action,
                 time toFixed 1,
                 _groupId,
                 _vehicleId,
                 (_vehicle distance2D _leaderVehicle) toFixed 0,
                 _number,
-                _moved toFixed 0
+                _moved toFixed 0,
+                _direction
             ];
         };
     };

@@ -7,8 +7,8 @@
 
     The watch holds all there is to know about a kicked vehicle, so without it
     neither another kick nor the hand-back can follow. A vehicle kicked just
-    before goes on to its point, KICK_DISTANCE away at most unless it was sent to
-    the leader, and returns to formation from there by itself.
+    before goes on to its point, 100 m away at most unless it was sent to the
+    leader, and returns to formation from there by itself.
 
     The group itself keeps going to where its current waypoint was until it
     gets a new one, see fnc_executeCommand's "stop". The waypoint that a stop

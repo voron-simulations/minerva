@@ -169,13 +169,21 @@ mission with an AI group will do).
     field of a line has a value, and no line contains `any`, `<null>` or the `NameCheck` of step 17.
     Kill a unit: one `diag: kill` line. With `MINERVA_DIAGNOSTICS=yes` there is a
     `call 'diagnostics' failed` line and no diagnostics.
-21. **Follower kick.** An experiment ([`adapter.md`](adapter.md#commands)): the question is whether it
-    works at all. With diagnostics on, send the four-vehicle BLUFOR group of the Stratis test mission a
+21. **Follower kick.** An experiment ([`adapter.md`](adapter.md#commands)). In its one live run so far
+    the first kick in a place got the vehicle more than 20 m away in 17 of 22 cases, and the second to fifth, which
+    then went the same way as the first, in none of 8. They now go other ways, which is untested in the
+    game: the question is whether any of those frees a vehicle. With diagnostics on, send the four-vehicle BLUFOR group of the Stratis test mission a
     Move to a point over land at least 700 m away, and watch `[minerva] follower:` lines and the
     followers' `v` and `pos` for ten minutes. A follower that stands still more than 75 m behind has a `kick` line
     within about 50 s, and a `hand_back` line up to 25 s later. It helped if `moved` is 20 or more and
     the vehicle then keeps going until it is near the leader. A `moved` near 0 means that the vehicle
-    ignored the order. If it moves and stalls again each time, the hand-back is what stops it. Check too that:
+    ignored the order. If it moves and stalls again each time, the hand-back is what stops it.
+    For every `kick` with `kicks` of 2 or more, note `dir` and the `moved` of the `hand_back` after it, and
+    whether the vehicle then gets past the place or comes back to it. For `dir=back`, note whether it reverses or tries to
+    turn around. Check too that:
+    - over land, the kicks of a vehicle that does not get away have `dir` `toward`, `back`, `left`,
+      `right` and `far`, in that order, and it sets off that way if it moves at all;
+    - a vehicle that stalls again 20 m or more from its last kick starts over with `kicks=1 dir=toward`;
     - nobody gets out of a vehicle at a `kick` or a `hand_back`;
     - a follower that never moves has five kicks at least 60 s apart, one `give_up`, then no more lines;
     - after the leader has arrived the lines go on for followers still behind, and `GetGroup` shows
@@ -209,7 +217,10 @@ do not try it again without a new reason to think that the length of a leg matte
 **Being tried: kicking followers.** Sending the same order again never helped, but a new order to
 a point 42 to 56 m away got stalled leaders going three times out of three, and sometimes their followers
 within 2 s. The addon now gives a stalled follower such an order by itself
-([`adapter.md`](adapter.md#commands)). Step 21 above is how to find out whether it works.
+([`adapter.md`](adapter.md#commands)). In one live run that worked for most first kicks (17 of 22), but
+never when it was repeated in the same place (0 of 8). The two vehicles kicked five times moved 0 to 8 m each time,
+which looks like something in the way towards the leader, so repeated kicks now go other ways. Step 21
+above is how to find out whether that helps.
 
 **Reproduce.** Turn on the [AI diagnostics](adapter.md#ai-diagnostics) and restart the server. Use
 the helpers above, with `ADDR` set to the server, and take for `$G` a group of at least three
