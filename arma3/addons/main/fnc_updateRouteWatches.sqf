@@ -5,7 +5,8 @@
     group, no work.
 
     An experiment. In groups of vehicles, followers were seen to stop far behind
-    the leader and stay there; whether this gets them going is not known.
+    the leader and stay there. How well this gets them going so far:
+    docs/in-game-testing.md.
 */
 
 // Mission time, because it stands still with the vehicles while the game is

@@ -16,7 +16,7 @@ directory; `cargo` commands run from the repo root, `hemtt` from here.
 - `src/convert.rs` — Arma value <-> protocol/domain type conversions (side strings, unit
   category, waypoints, map locations, damage->health, wind vector -> speed/direction, Arma `date` -> unix time,
   `unit_from_parts` building the `Unit` embedded in a `group:upsert`).
-- `src/followers.rs` — decides when a vehicle that stalled behind its leader is kicked, handed back to
+- `src/followers.rs` — decides when a vehicle that stalled behind its leader is kicked and which way, handed back to
   the formation or given up, as a state machine per vehicle. It keeps no state: SQF holds each
   vehicle's between `followers:step` calls, without looking inside.
 - `src/sink.rs` — `ArmaCommandSink`: turns a dispatched `minerva_server::Command` into an
